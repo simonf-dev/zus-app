@@ -1,0 +1,28 @@
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      ZUS_WORKERS: "2"            # souběžné analýzy (každá ~1 jádro + torch vlákna)
+      # ZUS_CREATE_KEY: "..."     # odkomentujte, aby úkoly mohl zakládat jen kdo zná klíč
+    volumes:
+      - zus-data:/data
+    ports:
+      - "127.0.0.1:8000:8000"     # ven přes reverzní proxy s HTTPS (mikrofon v prohlížeči HTTPS vyžaduje)
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on: [app]
+
+volumes:
+  zus-data:
+  caddy-data:

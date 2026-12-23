@@ -1,0 +1,18 @@
+{
+  "name": "zus-cviceni",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "opensheetmusicdisplay": "1.9.9"
+  },
+  "devDependencies": {
+    "typescript": "5.6.3",
+    "vite": "5.4.21"
+  }
+}

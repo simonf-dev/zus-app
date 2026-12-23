@@ -1,0 +1,78 @@
+"""Celá analýza: noty + nahrávka -> JSON výsledek po notách a taktech."""
+
+from __future__ import annotations
+
+import time
+
+import numpy as np
+
+from . import audio as audio_mod
+from .align import align
+from .evaluate import evaluate
+from .onsets import onset_envelope
+from .pitch import HOP_S, track
+from .score import load_score
+
+
+def analyze(musicxml_path: str, audio_path: str, tempo_bpm: float | None = None, thresholds: dict | None = None, backend: str = "auto", model: str = "tiny") -> dict:
+    t0 = time.perf_counter()
+    timings = {}
+    score = load_score(musicxml_path, tempo_bpm)
+    if not score.notes:
+        raise ValueError("V notách nejsou žádné noty.")
+    timings["score"] = time.perf_counter() - t0
+
+    t = time.perf_counter()
+    au = audio_mod.prepare(audio_path)
+    timings["audio"] = time.perf_counter() - t
+    if len(au.y) < au.sr * 0.5:
+        raise ValueError("Nahrávka je prázdná nebo příliš krátká.")
+
+    t = time.perf_counter()
+    tr = track(au.y, au.sr, backend=backend, model=model)
+    timings["pitch"] = time.perf_counter() - t
+
+    voiced_s = float(np.sum(tr.conf >= 0.5)) * HOP_S
+    if voiced_s < max(1.5, 0.15 * score.duration_s):
+        raise ValueError("V nahrávce skoro není slyšet hra. Zkontroluj mikrofon a hraj blíž k telefonu.")
+
+    t = time.perf_counter()
+    hop = int(round(HOP_S * au.sr))
+    env = onset_envelope(au.y, au.sr, hop, len(tr.times), tr.rms_db)
+    timings["onsets"] = time.perf_counter() - t
+
+    t = time.perf_counter()
+    targets = np.array([n.midi for n in score.notes])
+    durs = np.array([n.dur_s for n in score.notes])
+    # 1. průchod s tempem z not; když žák hraje výrazně rychleji, model délky not
+    # by byl moc přísný -> 2. průchod s odhadnutým tempem (pomalejší hra nevadí)
+    al = align(tr.midi, tr.conf, targets, env, durs, HOP_S, tempo_scale=1.0)
+    scale = _tempo_scale(al, score)
+    if scale < 0.85:
+        al = align(tr.midi, tr.conf, targets, env, durs, HOP_S, tempo_scale=scale)
+    timings["align"] = time.perf_counter() - t
+
+    t = time.perf_counter()
+    result = evaluate(score, tr, al, env, thresholds=thresholds, audio_offset_s=au.offset_s, y=au.y, sr=au.sr)
+    timings["evaluate"] = time.perf_counter() - t
+
+    timings["total"] = time.perf_counter() - t0
+    result["audio"] = {"duration_s": round(au.original_duration_s, 2), "trim_offset_s": round(au.offset_s, 3)}
+    result["timings_s"] = {k: round(v, 3) for k, v in timings.items()}
+    result["score_title"] = score.title
+    return result
+
+
+def _tempo_scale(al, score) -> float:
+    """Poměr hraného a notového trvání (Theil-Sen přes nástupy zahraných not)."""
+    from scipy.stats import theilslopes
+
+    xs, ys = [], []
+    for n, (s, e), sk in zip(score.notes, al.note_frames, al.skipped):
+        if not sk and e > s:
+            xs.append(n.start_s)
+            ys.append(s * HOP_S)
+    if len(xs) < 4:
+        return 1.0
+    slope = theilslopes(ys, xs)[0]
+    return float(np.clip(slope, 0.4, 2.5))

@@ -1,0 +1,10 @@
+.venv/
+.tools/
+data/
+out/
+frontend/node_modules/
+frontend/dist/
+__pycache__/
+*.pyc
+testdata/recordings/
+.pytest_cache/

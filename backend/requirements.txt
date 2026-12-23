@@ -1,0 +1,13 @@
+numpy>=1.26,<3
+scipy>=1.11
+librosa>=0.10.2
+soundfile>=0.12
+soxr>=0.3
+numba>=0.59
+music21>=9.1
+fastapi>=0.110
+uvicorn[standard]>=0.29
+python-multipart>=0.0.9
+imageio-ffmpeg>=0.5
+# torch + torchaudio (CPU) se instalují zvlášť z indexu PyTorch, viz Dockerfile
+torchcrepe==0.0.24

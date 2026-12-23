@@ -1,0 +1,72 @@
+export type Status = "ok" | "warn" | "error" | "missing" | "extra" | "uncertain" | "unplayed";
+
+export interface NoteResult {
+  kind: "note" | "extra";
+  measure: string;
+  measure_idx: number;
+  note_index: number;
+  tied?: [number, number][];
+  expected_pitch?: string;
+  played_pitch?: string;
+  cents?: number | null;
+  onset_ms: number | null;
+  end_ms?: number | null;
+  onset_dev_ms?: number | null;
+  status: Status;
+  pitch_status?: string;
+  rhythm_status?: string;
+  confidence: number;
+}
+
+export interface MeasureResult {
+  measure: string;
+  measure_idx: number;
+  status: "ok" | "warn" | "error" | "uncertain";
+  start_ms: number;
+  end_ms: number;
+  tempo_bpm: number | null;
+  tempo_flag: "faster" | "slower" | null;
+  issues: string[];
+  counts: Record<string, number>;
+}
+
+export interface AnalysisResult {
+  notes: NoteResult[];
+  measures: MeasureResult[];
+  tempo: { expected_bpm: number; played_bpm: number | null; ratio: number | null; text: string | null };
+  tuning: { offset_cents: number; applied_cents: number };
+  summary: { text: string; measures_to_fix: number; measures_warn: number; tempo_text: string | null };
+  audio: { duration_s: number };
+  timings_s: Record<string, number>;
+  pitch_backend: string;
+  mismatch?: boolean;
+}
+
+export interface Assignment {
+  title: string;
+  tempo_bpm: number;
+  beats_per_measure: number;
+  preset: string;
+  thresholds: Record<string, number>;
+  n_notes: number;
+  created_at: string;
+  student_url: string;
+  teacher_url?: string;
+  student_token?: string;
+  teacher_token?: string;
+  submissions?: SubmissionSummary[];
+}
+
+export interface SubmissionSummary {
+  id: string;
+  created_at: string;
+  status: "queued" | "processing" | "done" | "failed";
+  error: string | null;
+  summary: string | null;
+  duration_s: number | null;
+}
+
+export interface Submission extends SubmissionSummary {
+  result: AnalysisResult | null;
+  queue_position?: number;
+}

@@ -1,0 +1,11 @@
+{$DOMAIN} {
+	encode gzip
+	request_body {
+		max_size 64MB
+	}
+	header {
+		Referrer-Policy no-referrer
+		X-Robots-Tag noindex
+	}
+	reverse_proxy app:8000
+}
