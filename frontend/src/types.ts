@@ -50,9 +50,9 @@ export interface Assignment {
   thresholds: Record<string, number>;
   n_notes: number;
   created_at: string;
-  student_url: string;
   teacher_url?: string;
-  student_token?: string;
+  students?: { id: string; name: string; url: string }[];
+  student?: { name: string; home_token: string };
   teacher_token?: string;
   submissions?: SubmissionSummary[];
 }
@@ -64,6 +64,7 @@ export interface SubmissionSummary {
   error: string | null;
   summary: string | null;
   duration_s: number | null;
+  student_name?: string | null;
 }
 
 export interface Submission extends SubmissionSummary {
@@ -71,14 +72,48 @@ export interface Submission extends SubmissionSummary {
   queue_position?: number;
 }
 
+export interface Recording extends SubmissionSummary {
+  title: string;
+  teacher_token: string;
+  student_id: string | null;
+  measures_to_fix: number | null;
+  measures_warn: number | null;
+  played_bpm: number | null;
+  mismatch: number | null;
+}
+
+export interface Student {
+  id: string;
+  name: string;
+  url: string;
+  created_at: string;
+  n_submissions: number;
+  total_s: number | null;
+  last_submission_at: string | null;
+}
+
 export interface Overview {
   stats: { assignments: number; submissions: number; week: number; pending: number; failed: number };
   assignments: (Assignment & { id: string; n_submissions: number; last_submission_at: string | null })[];
-  recent: (SubmissionSummary & {
-    title: string;
-    teacher_token: string;
-    measures_to_fix: number | null;
-    measures_warn: number | null;
-    mismatch: number | null;
-  })[];
+  recent: Recording[];
+  students: Student[];
+}
+
+interface AssignedTask {
+  title: string;
+  tempo_bpm: number;
+  n_submissions: number;
+  last_submission_at: string | null;
+}
+
+export interface StudentDetail {
+  student: Pick<Student, "id" | "name" | "url" | "created_at">;
+  assignments: (AssignedTask & { teacher_token: string })[];
+  available: { id: string; title: string }[];
+  submissions: Recording[];
+}
+
+export interface PupilHome {
+  name: string;
+  assignments: (AssignedTask & { token: string })[];
 }

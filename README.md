@@ -59,14 +59,20 @@ takže v Dokploy se doména nenastavuje. DNS záznam musí mířit na server je�
 
 Mikrofon v prohlížeči funguje jen přes HTTPS nebo na `localhost`. Proto `docker-compose.yml`
 obsahuje Caddy, který HTTPS certifikát vyřídí sám. Proměnné prostředí jsou popsané
-v hlavičce `backend/zus/app.py`. Je mezi nimi `ZUS_CREATE_KEY`, kterým jde omezit,
-kdo smí zakládat úkoly.
+v hlavičce `backend/zus/app.py`. Zakládat úkoly a žáky smí jen správce
+s klíčem `ZUS_ADMIN_KEY`.
 
-Obrazovky: `/` = nový úkol (učitel), `/zak/<token>` = žák (ladička A, odpočet jednoho
-taktu, nahrání, výsledek, „moje nahrávky“), `/ucitel/<token>` = přehled nahrávek se
-souhrnem a detailem a možností nahrávku smazat. Odkazy učitele a žáka mají různé tokeny.
-Žák neuvidí ostatní nahrávky. `/admin` = přehled všech úkolů a nahrávek za klíčem správce
-(`ZUS_ADMIN_KEY`, jinak se vygeneruje a vypíše do logu při startu).
+Obrazovky:
+
+- `/admin` = přehled za klíčem správce (`ZUS_ADMIN_KEY`, jinak se vygeneruje a vypíše do logu při startu):
+  žáci, poslední nahrávky, úkoly. Tlačítko „Přidat ukázku“ založí úkol a dva žáky se 4 syntetickými
+  nahrávkami z `backend/demo/`.
+- `/admin/zak/<id>` = žák: všechny jeho nahrávky, zadané úkoly, zadání dalšího úkolu, jeho odkaz.
+- `/` = nový úkol (správce), vybírají se žáci, kterým se zadá.
+- `/moje/<token>` = osobní stránka žáka se všemi jeho úkoly.
+- `/zak/<token>` = jeden úkol jednoho žáka (ladička A, odpočet jednoho taktu, nahrání, výsledek, „moje nahrávky“).
+  Žák neuvidí nahrávky ostatních.
+- `/ucitel/<token>` = nahrávky jednoho úkolu s detailem a možností nahrávku smazat.
 
 ## Výsledky (syntetická testovací sada, CPU Ryzen 7 3800X)
 

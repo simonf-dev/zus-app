@@ -1,6 +1,20 @@
-import type { Assignment, Overview, Submission } from "./types";
+import { store } from "./dom";
+import type { Assignment, Overview, PupilHome, StudentDetail, Submission } from "./types";
 
 export type Role = "student" | "teacher";
+
+/** Klíč správce, zůstává v prohlížeči po přihlášení. */
+export const adminKey = store<string>("zus-admin-key", "");
+const keyHeader = () => ({ "X-Admin-Key": encodeURIComponent(adminKey.get()) });
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const r = await fetch(url, init);
@@ -12,15 +26,25 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
     } catch {
       /* ignore */
     }
-    throw new Error(msg);
+    throw new ApiError(msg, r.status);
   }
   return r.json() as Promise<T>;
 }
 
+function admin<T = { ok: boolean }>(path: string, method = "GET", data?: Record<string, string>): Promise<T> {
+  return req<T>("/api/admin" + path, { method, headers: keyHeader(), body: data && new URLSearchParams(data) });
+}
+
 export const api = {
-  overview: (key: string) => req<Overview>("/api/admin/overview", { headers: { "X-Admin-Key": encodeURIComponent(key) } }),
-  deleteAssignment: (key: string, id: string) => req<{ ok: boolean }>(`/api/admin/assignments/${id}`, { method: "DELETE", headers: { "X-Admin-Key": encodeURIComponent(key) } }),
-  createAssignment: (form: FormData) => req<Assignment>("/api/assignments", { method: "POST", body: form }),
+  overview: () => admin<Overview>("/overview"),
+  createDemo: () => admin("/demo", "POST"),
+  deleteAssignment: (id: string) => admin(`/assignments/${id}`, "DELETE"),
+  createStudent: (name: string) => admin<{ id: string }>("/students", "POST", { name }),
+  student: (id: string) => admin<StudentDetail>(`/students/${id}`),
+  deleteStudent: (id: string) => admin(`/students/${id}`, "DELETE"),
+  assign: (studentId: string, assignmentId: string) => admin(`/students/${studentId}/assignments`, "POST", { assignment_id: assignmentId }),
+  createAssignment: (form: FormData) => req<Assignment>("/api/assignments", { method: "POST", body: form, headers: keyHeader() }),
+  pupil: (token: string) => req<PupilHome>(`/api/pupil/${encodeURIComponent(token)}`),
   assignment: (role: Role, token: string) => req<Assignment>(`/api/${role}/${encodeURIComponent(token)}`),
   score: async (role: Role, token: string) => {
     const r = await fetch(`/api/${role}/${encodeURIComponent(token)}/score`);

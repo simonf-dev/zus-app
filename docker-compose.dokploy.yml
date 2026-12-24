@@ -8,8 +8,7 @@ services:
     restart: unless-stopped
     environment:
       ZUS_WORKERS: ${ZUS_WORKERS:-1}            # souběžné analýzy (každá ~1 jádro + torch vlákna)
-      ZUS_CREATE_KEY: ${ZUS_CREATE_KEY:-}       # nechat prázdné: formulář zatím pole na klíč nemá (403)
-      ZUS_ADMIN_KEY: ${ZUS_ADMIN_KEY:-}         # klíč do /admin; prázdné = vygeneruje se a vypíše do logu
+      ZUS_ADMIN_KEY: ${ZUS_ADMIN_KEY:-}         # klíč správce; prázdné = vygeneruje se a vypíše do logu
     volumes:
       - zus-data:/data                          # SQLite a nahrávky
     expose:

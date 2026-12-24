@@ -1,6 +1,7 @@
 import "./style.css";
-import { adminPage } from "./pages/admin";
+import { adminPage, studentAdminPage } from "./pages/admin";
 import { createPage } from "./pages/create";
+import { pupilPage } from "./pages/pupil";
 import { studentPage } from "./pages/student";
 import { teacherPage } from "./pages/teacher";
 
@@ -13,11 +14,13 @@ function route() {
     else l.removeAttribute("aria-current");
   }
   // žák v hlavičce učitelské odkazy nepotřebuje
-  document.querySelector<HTMLElement>(".top nav")!.hidden = p.startsWith("/zak/");
+  document.querySelector<HTMLElement>(".top nav")!.hidden = /^\/(zak|moje)\//.test(p);
   let m: RegExpMatchArray | null;
   if ((m = p.match(/^\/zak\/([^/]+)$/))) return studentPage(root, decodeURIComponent(m[1]));
   if ((m = p.match(/^\/ucitel\/([^/]+)\/nahravka\/([0-9a-f]+)$/))) return teacherPage(root, decodeURIComponent(m[1]), m[2]);
   if ((m = p.match(/^\/ucitel\/([^/]+)$/))) return teacherPage(root, decodeURIComponent(m[1]));
+  if ((m = p.match(/^\/moje\/([^/]+)$/))) return pupilPage(root, decodeURIComponent(m[1]));
+  if ((m = p.match(/^\/admin\/zak\/([0-9a-f]+)$/))) return studentAdminPage(root, m[1]);
   if (p === "/admin") return adminPage(root);
   return createPage(root);
 }

@@ -7,10 +7,11 @@ import type { Assignment } from "../types";
 interface MySub {
   id: string;
   created_at: string;
+  duration_s?: number | null;
+  summary?: string | null;
 }
 
 export async function studentPage(root: HTMLElement, token: string) {
-  const mine = store<MySub[]>(`zus.student.${token}`, []);
   let a: Assignment;
   let xml: string;
   try {
@@ -20,6 +21,9 @@ export async function studentPage(root: HTMLElement, token: string) {
     return;
   }
   document.title = `${a.title} – cvičení`;
+  // s osobním odkazem zná nahrávky server, starší společný odkaz si je pamatuje v prohlížeči
+  const local = store<MySub[]>(`zus.student.${token}`, []);
+  let subs: MySub[] = a.student ? a.submissions || [] : local.get();
 
   const scoreBox = h("div", { class: "score" });
   const status = h("div", { class: "rec-status", "aria-live": "polite" });
@@ -41,6 +45,7 @@ export async function studentPage(root: HTMLElement, token: string) {
   });
 
   root.replaceChildren(
+    a.student ? h("a", { href: `/moje/${encodeURIComponent(a.student.home_token)}`, "data-link": true, class: "back" }, `← ${a.student.name}, moje úkoly`) : "",
     h("h1", {}, a.title),
     h("div", { class: "muted" }, `Tempo ${Math.round(a.tempo_bpm)} · ${a.preset === "beginner" ? "začátečník" : "pokročilý"}`),
     h(
@@ -78,14 +83,14 @@ export async function studentPage(root: HTMLElement, token: string) {
   }
 
   function renderHistory() {
-    const list = mine.get();
+    const list = subs;
     history.replaceChildren(
       list.length
         ? h(
             "div",
             { class: "card" },
             h("h3", {}, "Moje nahrávky"),
-            h("ul", { class: "plain" }, ...list.map((m) => h("li", {}, h("a", { href: "#", onclick: (e: Event) => (e.preventDefault(), void showResult(m.id)) }, formatDate(m.created_at))))),
+            h("ul", { class: "plain" }, ...list.map((m) => h("li", {}, h("a", { href: "#", onclick: (e: Event) => (e.preventDefault(), void showResult(m.id)) }, formatDate(m.created_at)), h("span", { class: "small muted" }, [formatDuration(m.duration_s), m.summary].filter(Boolean).map((x) => ` · ${x}`).join(""))))),
           )
         : "",
     );
@@ -137,9 +142,8 @@ export async function studentPage(root: HTMLElement, token: string) {
       try {
         status.textContent = "Odesílám…";
         const { id } = await api.upload(token, blob, "nahravka" + extFor(rec.mime), (f) => (status.textContent = `Odesílám ${Math.round(f * 100)} %`));
-        const list = mine.get();
-        list.unshift({ id, created_at: new Date().toISOString() });
-        mine.set(list.slice(0, 30));
+        subs = [{ id, created_at: new Date().toISOString() }, ...subs];
+        if (!a.student) local.set(subs.slice(0, 30));
         renderHistory();
         status.textContent = "";
         await showResult(id);

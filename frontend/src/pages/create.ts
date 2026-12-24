@@ -1,15 +1,15 @@
 import { api } from "../api";
-import { copyText, formatDate, h, store } from "../dom";
+import { copyText, h } from "../dom";
+import type { Assignment, Student } from "../types";
+import { loadAsAdmin } from "./login";
 
-export interface SavedAssignment {
-  title: string;
-  teacher_url: string;
-  student_url: string;
-  created_at: string;
+export async function createPage(root: HTMLElement): Promise<void> {
+  document.title = "Nový úkol – Cvičení ZUŠ";
+  const o = await loadAsAdmin(root, api.overview, () => void createPage(root));
+  if (o) render(root, o.students);
 }
-export const myAssignments = store<SavedAssignment[]>("zus.assignments", []);
 
-export function createPage(root: HTMLElement) {
+function render(root: HTMLElement, students: Student[]) {
   const err = h("div", { class: "error", role: "alert" });
   const file = h("input", { type: "file", name: "musicxml", accept: ".musicxml,.xml,.mxl,application/vnd.recordare.musicxml+xml", required: true });
   const preset = h(
@@ -35,6 +35,14 @@ export function createPage(root: HTMLElement) {
       h("summary", {}, "Vlastní prahy intonace"),
       h("div", { class: "row" }, h("label", {}, "V pořádku do (centů)", okIn), h("label", {}, "Chyba nad (centů)", errIn)),
     ),
+    h(
+      "fieldset",
+      {},
+      h("legend", {}, "Komu úkol zadat"),
+      students.length
+        ? h("div", { class: "checks" }, ...[...students].sort((a, b) => a.name.localeCompare(b.name, "cs")).map((s) => h("label", {}, h("input", { type: "checkbox", name: "students", value: s.id }), s.name)))
+        : h("p", { class: "muted small" }, "Zatím nemáte žádné žáky. Přidáte je v ", h("a", { href: "/admin", "data-link": true }, "Přehledu"), ", úkol jim zadáte i později."),
+    ),
     err,
     submit,
   );
@@ -47,11 +55,7 @@ export function createPage(root: HTMLElement) {
     const fd = new FormData(form);
     for (const k of ["tempo_bpm", "cents_ok", "cents_err"]) if (!fd.get(k)) fd.delete(k);
     try {
-      const a = await api.createAssignment(fd);
-      const saved = myAssignments.get();
-      saved.unshift({ title: a.title, teacher_url: a.teacher_url!, student_url: a.student_url, created_at: a.created_at });
-      myAssignments.set(saved.slice(0, 50));
-      showCreated(root, a.title, a.student_url, a.teacher_url!);
+      showCreated(root, await api.createAssignment(fd));
     } catch (ex) {
       err.textContent = (ex as Error).message;
     } finally {
@@ -60,37 +64,28 @@ export function createPage(root: HTMLElement) {
     }
   });
 
-  const saved = myAssignments.get();
-  root.replaceChildren(
-    h("h1", {}, "Nový úkol"),
-    h("p", { class: "lead" }, "Nahrajte noty a pošlete žákovi odkaz. Žák se na mobilu nahraje a appka ukáže, které takty má procvičit."),
-    form,
-    saved.length
-      ? h(
-          "div",
-          { class: "card" },
-          h("h2", {}, "Moje úkoly na tomto zařízení"),
-          h("ul", { class: "plain" }, ...saved.map((s) => h("li", {}, h("a", { href: s.teacher_url }, s.title), " ", h("span", { class: "muted small" }, formatDate(s.created_at))))),
-        )
-      : "",
-  );
+  root.replaceChildren(h("h1", {}, "Nový úkol"), h("p", { class: "lead" }, "Nahrajte noty a vyberte žáky. Žák se na mobilu nahraje a appka ukáže, které takty má procvičit."), form);
 }
 
-function linkRow(label: string, url: string, note: string) {
-  const btn = h("button", { type: "button" }, "Kopírovat");
-  btn.addEventListener("click", () => copyText(url, btn));
-  return h("div", { class: "link-row" }, h("div", { class: "small muted" }, label), h("div", { class: "link" }, h("a", { href: url }, url), btn), h("div", { class: "small muted" }, note));
+export function studentLinks(students: Assignment["students"]) {
+  return (students || []).map((s) => {
+    const btn = h("button", { type: "button", class: "small" }, "Kopírovat odkaz");
+    btn.addEventListener("click", () => copyText(s.url, btn));
+    return h("div", { class: "item" }, h("div", {}, h("b", {}, s.name)), btn);
+  });
 }
 
-function showCreated(root: HTMLElement, title: string, studentUrl: string, teacherUrl: string) {
+function showCreated(root: HTMLElement, a: Assignment) {
   root.replaceChildren(
+    h("h1", {}, "Úkol je připravený"),
+    h("p", { class: "lead" }, a.title),
     h(
       "div",
       { class: "card" },
-      h("h2", {}, `Úkol „${title}“ je připravený`),
-      linkRow("Odkaz pro žáka", studentUrl, "Pošlete žákovi (nebo rodičům). Kdo má odkaz, může se nahrát."),
-      linkRow("Odkaz pro vás", teacherUrl, "Zde uvidíte všechny nahrávky. Odkaz si uložte – jinak ho nejde obnovit."),
-      h("p", {}, h("a", { href: teacherUrl, class: "button primary" }, "Otevřít přehled úkolu")),
+      h("h2", {}, "Zadáno žákům"),
+      ...(a.students?.length ? studentLinks(a.students) : [h("p", { class: "muted" }, "Zatím nikomu. Zadáte ho na stránce žáka v Přehledu.")]),
+      a.students?.length ? h("p", { class: "muted small" }, "Kdo už má svůj osobní odkaz, najde tam úkol sám.") : null,
     ),
+    h("a", { href: "/admin", "data-link": true, class: "button primary" }, "Zpět na přehled"),
   );
 }

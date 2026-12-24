@@ -23,10 +23,15 @@ export function formatDate(iso: string): string {
   return d.toLocaleString("cs-CZ", { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
+/** 1 nahrávka, 2 nahrávky, 5 nahrávek */
+export function plural(n: number, one: string, few: string, many: string): string {
+  return `${n} ${n === 1 ? one : n >= 2 && n <= 4 ? few : many}`;
+}
+
 export function formatDuration(s: number | null | undefined): string {
   if (s == null) return "";
   const m = Math.floor(s / 60);
-  const r = Math.round(s % 60);
+  const r = Math.floor(s % 60);
   return `${m}:${String(r).padStart(2, "0")}`;
 }
 
