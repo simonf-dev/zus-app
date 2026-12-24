@@ -1,6 +1,6 @@
 # Nasazení na Dokploy (Compose Path: ./docker-compose.dokploy.yml).
 # Bez Caddy: HTTPS a doménu řeší Traefik, který v Dokploy už drží porty 80/443.
-# Doménu nastavte v Dokploy: služba "app", port 8000.
+# Doména, HTTPS i přesměrování jsou v labels níže, v Dokploy (záložka Domains) už nic nepřidávejte.
 
 services:
   app:
@@ -21,6 +21,22 @@ services:
       start_period: 30s
     networks:
       - dokploy-network
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=dokploy-network"
+      - "traefik.http.services.zus-app.loadbalancer.server.port=8000"
+      # HTTPS, certifikát Let's Encrypt
+      - "traefik.http.routers.zus-app.rule=Host(`zus.sfoucek.cz`)"
+      - "traefik.http.routers.zus-app.entrypoints=websecure"
+      - "traefik.http.routers.zus-app.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.zus-app.service=zus-app"
+      # HTTP -> HTTPS
+      - "traefik.http.routers.zus-app-http.rule=Host(`zus.sfoucek.cz`)"
+      - "traefik.http.routers.zus-app-http.entrypoints=web"
+      - "traefik.http.routers.zus-app-http.middlewares=zus-app-https"
+      - "traefik.http.routers.zus-app-http.service=zus-app"
+      - "traefik.http.middlewares.zus-app-https.redirectscheme.scheme=https"
+      - "traefik.http.middlewares.zus-app-https.redirectscheme.permanent=true"
 
 volumes:
   zus-data:

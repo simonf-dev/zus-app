@@ -54,7 +54,8 @@ DOMAIN=cviceni.example.cz docker compose up -d --build
 ```
 
 Nasazení na Dokploy: služba typu Compose, Compose Path `./docker-compose.dokploy.yml`,
-doména na službu `app`, port `8000`, HTTPS zapnuté. Caddy se tu nepoužívá, certifikát řeší Traefik.
+větev `main`. Doména `zus.sfoucek.cz`, HTTPS i port jsou v labels pro Traefik přímo v souboru,
+takže v Dokploy se doména nenastavuje. DNS záznam musí mířit na server ještě před nasazením (certifikát).
 
 Mikrofon v prohlížeči funguje jen přes HTTPS nebo na `localhost`. Proto `docker-compose.yml`
 obsahuje Caddy, který HTTPS certifikát vyřídí sám. Proměnné prostředí jsou popsané
