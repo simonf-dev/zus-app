@@ -3,14 +3,14 @@
 // Závisí jen na třídě OpenSheetMusicDisplay, kterou dostane jako parametr.
 
 export const STATUS_COLORS = {
-  ok: "#1f9d55",
-  warn: "#e07b00",
-  error: "#d62828",
-  missing: "#d62828",
-  extra: "#8e24aa",
-  uncertain: "#9aa0a6",
-  unplayed: "#c4c8cd",
-  na: "#9aa0a6",
+  ok: "#2E7D4F",
+  warn: "#C77700",
+  error: "#B3261E",
+  missing: "#B3261E",
+  extra: "#6A3D8F",
+  uncertain: "#A8A39A",
+  unplayed: "#CFC9BE",
+  na: "#A8A39A",
 };
 
 export const STATUS_LABELS = {
@@ -80,8 +80,8 @@ export async function renderScore(OSMD, container, xml, result, opts = {}) {
     drawMeasureNumbers: true,
     measureNumberInterval: 1,
     coloringEnabled: true,
-    defaultColorNotehead: "#222",
-    defaultColorStem: "#222",
+    defaultColorNotehead: "#1C1B19",
+    defaultColorStem: "#1C1B19",
   });
   await osmd.load(xml);
 
@@ -159,7 +159,7 @@ export async function renderScore(OSMD, container, xml, result, opts = {}) {
   function setActive(mi) {
     active = mi;
     for (const el of overlay.querySelectorAll(".sv-measure")) {
-      el.style.outline = el.dataset.measureIdx === String(mi) ? "2px solid #1d4ed8" : "none";
+      el.style.outline = el.dataset.measureIdx === String(mi) ? "2px solid #8B4A1C" : "none";
     }
   }
 

@@ -8,6 +8,12 @@ const root = document.getElementById("app")!;
 
 function route() {
   const p = location.pathname.replace(/\/+$/, "");
+  for (const l of document.querySelectorAll<HTMLAnchorElement>(".top nav a")) {
+    if (l.pathname.replace(/\/+$/, "") === p) l.setAttribute("aria-current", "page");
+    else l.removeAttribute("aria-current");
+  }
+  // žák v hlavičce učitelské odkazy nepotřebuje
+  document.querySelector<HTMLElement>(".top nav")!.hidden = p.startsWith("/zak/");
   let m: RegExpMatchArray | null;
   if ((m = p.match(/^\/zak\/([^/]+)$/))) return studentPage(root, decodeURIComponent(m[1]));
   if ((m = p.match(/^\/ucitel\/([^/]+)\/nahravka\/([0-9a-f]+)$/))) return teacherPage(root, decodeURIComponent(m[1]), m[2]);

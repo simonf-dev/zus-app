@@ -25,7 +25,6 @@ export function createPage(root: HTMLElement) {
   const form = h(
     "form",
     { class: "card" },
-    h("h2", {}, "Nový úkol"),
     h("label", {}, "Název úkolu", h("input", { name: "title", required: true, maxlength: 200, placeholder: "Wohlfahrt op. 45 č. 1, tempo 80" })),
     h("label", {}, "Noty (MusicXML: .musicxml, .xml nebo .mxl)", file),
     h("label", {}, "Tempo (dob za minutu)", h("input", { type: "number", name: "tempo_bpm", min: 20, max: 300, step: 1, placeholder: "z not, jinak 80" })),
@@ -63,6 +62,7 @@ export function createPage(root: HTMLElement) {
 
   const saved = myAssignments.get();
   root.replaceChildren(
+    h("h1", {}, "Nový úkol"),
     h("p", { class: "lead" }, "Nahrajte noty a pošlete žákovi odkaz. Žák se na mobilu nahraje a appka ukáže, které takty má procvičit."),
     form,
     saved.length
