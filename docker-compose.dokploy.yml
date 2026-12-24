@@ -1,0 +1,30 @@
+# Nasazení na Dokploy (Compose Path: ./docker-compose.dokploy.yml).
+# Bez Caddy: HTTPS a doménu řeší Traefik, který v Dokploy už drží porty 80/443.
+# Doménu nastavte v Dokploy: služba "app", port 8000.
+
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      ZUS_WORKERS: ${ZUS_WORKERS:-1}            # souběžné analýzy (každá ~1 jádro + torch vlákna)
+      ZUS_CREATE_KEY: ${ZUS_CREATE_KEY:-}       # nechat prázdné: formulář zatím pole na klíč nemá (403)
+    volumes:
+      - zus-data:/data                          # SQLite a nahrávky
+    expose:
+      - "8000"
+    healthcheck:                                # Traefik posílá provoz až na healthy kontejner
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - dokploy-network
+
+volumes:
+  zus-data:
+
+networks:
+  dokploy-network:
+    external: true

@@ -53,6 +53,9 @@ cd ../frontend && npm install && npm run dev    # http://localhost:5173, /api se
 DOMAIN=cviceni.example.cz docker compose up -d --build
 ```
 
+Nasazení na Dokploy: služba typu Compose, Compose Path `./docker-compose.dokploy.yml`,
+doména na službu `app`, port `8000`, HTTPS zapnuté. Caddy se tu nepoužívá, certifikát řeší Traefik.
+
 Mikrofon v prohlížeči funguje jen přes HTTPS nebo na `localhost`. Proto `docker-compose.yml`
 obsahuje Caddy, který HTTPS certifikát vyřídí sám. Proměnné prostředí jsou popsané
 v hlavičce `backend/zus/app.py`. Je mezi nimi `ZUS_CREATE_KEY`, kterým jde omezit,

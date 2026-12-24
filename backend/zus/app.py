@@ -146,6 +146,15 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="ZUŠ cvičení", lifespan=lifespan)
 
 
+@app.middleware("http")
+async def privacy_headers(request: Request, call_next):
+    """Přístupové tokeny jsou v URL: neposílat je v Refereru a neindexovat."""
+    resp = await call_next(request)
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    resp.headers["X-Robots-Tag"] = "noindex"
+    return resp
+
+
 # ---------------------------------------------------------------------------
 # Úkoly
 # ---------------------------------------------------------------------------
