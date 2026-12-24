@@ -70,3 +70,15 @@ export interface Submission extends SubmissionSummary {
   result: AnalysisResult | null;
   queue_position?: number;
 }
+
+export interface Overview {
+  stats: { assignments: number; submissions: number; week: number; pending: number; failed: number };
+  assignments: (Assignment & { id: string; n_submissions: number; last_submission_at: string | null })[];
+  recent: (SubmissionSummary & {
+    title: string;
+    teacher_token: string;
+    measures_to_fix: number | null;
+    measures_warn: number | null;
+    mismatch: number | null;
+  })[];
+}

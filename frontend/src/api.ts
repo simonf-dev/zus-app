@@ -1,4 +1,4 @@
-import type { Assignment, Submission } from "./types";
+import type { Assignment, Overview, Submission } from "./types";
 
 export type Role = "student" | "teacher";
 
@@ -18,6 +18,8 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  overview: (key: string) => req<Overview>("/api/admin/overview", { headers: { "X-Admin-Key": encodeURIComponent(key) } }),
+  deleteAssignment: (key: string, id: string) => req<{ ok: boolean }>(`/api/admin/assignments/${id}`, { method: "DELETE", headers: { "X-Admin-Key": encodeURIComponent(key) } }),
   createAssignment: (form: FormData) => req<Assignment>("/api/assignments", { method: "POST", body: form }),
   assignment: (role: Role, token: string) => req<Assignment>(`/api/${role}/${encodeURIComponent(token)}`),
   score: async (role: Role, token: string) => {

@@ -3,6 +3,8 @@
 Spuštění:  uvicorn zus.app:app --host 0.0.0.0 --port 8000
 Proměnné:  ZUS_DATA_DIR (./data), ZUS_WORKERS (1), ZUS_STATIC_DIR (../frontend/dist),
            ZUS_CREATE_KEY (pokud je nastaven, vytvoření úkolu vyžaduje tento klíč),
+           ZUS_ADMIN_KEY (klíč do přehledu /admin; bez něj se vygeneruje do DATA_DIR/admin_key
+           a vypíše do logu při startu),
            ZUS_PITCH_BACKEND (auto|crepe|pyin), ZUS_CREPE_MODEL (tiny|full)
 """
 
@@ -18,8 +20,9 @@ import zipfile
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import asynccontextmanager
+from urllib.parse import unquote
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 from .db import DB
@@ -39,6 +42,27 @@ MAX_SCORE_BYTES = 10 * 1024 * 1024
 AUDIO_EXT = {".webm", ".ogg", ".oga", ".opus", ".wav", ".m4a", ".mp4", ".mp3", ".aac", ".flac"}
 
 db = DB(os.path.join(DATA_DIR, "zus.sqlite"))
+
+
+def _load_admin_key() -> str:
+    key = os.environ.get("ZUS_ADMIN_KEY", "").strip()
+    if key:
+        return key
+    path = os.path.join(DATA_DIR, "admin_key")
+    try:
+        with open(path, encoding="utf-8") as f:
+            key = f.read().strip()
+    except FileNotFoundError:
+        pass
+    if not key:
+        key = secrets.token_urlsafe(16)
+        with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            f.write(key)
+    log.info("Klíč do přehledu /admin: %s", key)
+    return key
+
+
+ADMIN_KEY = _load_admin_key()
 
 
 # ---------------------------------------------------------------------------
@@ -383,6 +407,36 @@ def delete_submission(token: str, sid: str):
         except FileNotFoundError:
             pass
     db.delete_submission(sid)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Přehled (admin)
+# ---------------------------------------------------------------------------
+
+
+def _admin(x_admin_key: str = Header("")) -> None:
+    if not secrets.compare_digest(unquote(x_admin_key).encode(), ADMIN_KEY.encode()):
+        raise HTTPException(401, "Neplatný klíč.")
+
+
+@app.get("/api/admin/overview", dependencies=[Depends(_admin)])
+def admin_overview(request: Request):
+    assignments = []
+    for a in db.assignments():
+        out = _public(a, request, teacher=True)
+        out.update(id=a["id"], n_submissions=a["n_submissions"], last_submission_at=a["last_submission_at"])
+        assignments.append(out)
+    return {"stats": db.stats(), "assignments": assignments, "recent": db.recent_submissions(20)}
+
+
+@app.delete("/api/admin/assignments/{aid}", dependencies=[Depends(_admin)])
+def admin_delete_assignment(aid: str):
+    a = db.assignment_by("id", aid)
+    if a is None:
+        raise HTTPException(404, "Úkol neexistuje.")
+    db.delete_assignment(a["id"])
+    _rmtree(os.path.dirname(a["musicxml_path"]))
     return {"ok": True}
 
 

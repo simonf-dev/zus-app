@@ -6,7 +6,7 @@ import json
 import os
 import sqlite3
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS assignment (
@@ -74,6 +74,43 @@ class DB:
         d = dict(r)
         d["thresholds"] = json.loads(d["thresholds"])
         return d
+
+    def assignments(self) -> list[dict]:
+        rows = self.conn().execute(
+            """SELECT a.*, COUNT(s.id) AS n_submissions, MAX(s.created_at) AS last_submission_at
+               FROM assignment a LEFT JOIN submission s ON s.assignment_id = a.id
+               GROUP BY a.id ORDER BY COALESCE(MAX(s.created_at), a.created_at) DESC"""
+        ).fetchall()
+        return [{**dict(r), "thresholds": json.loads(r["thresholds"])} for r in rows]
+
+    def delete_assignment(self, id: str) -> None:
+        with self.conn() as c:
+            c.execute("DELETE FROM assignment WHERE id = ?", (id,))  # nahrávky smaže ON DELETE CASCADE
+
+    def stats(self) -> dict:
+        week = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat(timespec="seconds")
+        r = self.conn().execute(
+            """SELECT (SELECT COUNT(*) FROM assignment) AS assignments,
+                      COUNT(*) AS submissions,
+                      COALESCE(SUM(created_at >= ?), 0) AS week,
+                      COALESCE(SUM(status IN ('queued','processing')), 0) AS pending,
+                      COALESCE(SUM(status = 'failed'), 0) AS failed
+               FROM submission""",
+            (week,),
+        ).fetchone()
+        return dict(r)
+
+    def recent_submissions(self, limit: int) -> list[dict]:
+        rows = self.conn().execute(
+            """SELECT s.id, s.created_at, s.status, s.error, s.summary, s.duration_s, a.title, a.teacher_token,
+                      json_extract(s.result, '$.summary.measures_to_fix') AS measures_to_fix,
+                      json_extract(s.result, '$.summary.measures_warn') AS measures_warn,
+                      json_extract(s.result, '$.mismatch') AS mismatch
+               FROM submission s JOIN assignment a ON a.id = s.assignment_id
+               ORDER BY s.created_at DESC LIMIT ?""",
+            (limit,),
+        ).fetchall()
+        return [dict(r) for r in rows]
 
     # --- nahrávky ----------------------------------------------------------
     def create_submission(self, id: str, assignment_id: str, audio_path: str) -> None:

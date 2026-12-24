@@ -65,7 +65,8 @@ kdo smí zakládat úkoly.
 Obrazovky: `/` = nový úkol (učitel), `/zak/<token>` = žák (ladička A, odpočet jednoho
 taktu, nahrání, výsledek, „moje nahrávky“), `/ucitel/<token>` = přehled nahrávek se
 souhrnem a detailem a možností nahrávku smazat. Odkazy učitele a žáka mají různé tokeny.
-Žák neuvidí ostatní nahrávky.
+Žák neuvidí ostatní nahrávky. `/admin` = přehled všech úkolů a nahrávek za klíčem správce
+(`ZUS_ADMIN_KEY`, jinak se vygeneruje a vypíše do logu při startu).
 
 ## Výsledky (syntetická testovací sada, CPU Ryzen 7 3800X)
 

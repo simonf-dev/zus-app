@@ -70,6 +70,7 @@ def test_quarter_tone_errors_found_and_clean_take_is_clean():
 @pytest.mark.skipif(not os.path.exists(os.path.join(RECS, "03_cisty_valcik.wav")), reason="spusťte tools/synth.py")
 def test_api_flow(tmp_path, monkeypatch):
     monkeypatch.setenv("ZUS_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("ZUS_ADMIN_KEY", raising=False)
     import importlib
 
     import zus.app as appmod
@@ -98,7 +99,20 @@ def test_api_flow(tmp_path, monkeypatch):
         assert s["result"]["summary"]["measures_to_fix"] == 0
         assert c.get(f"/api/teacher/{tt}").json()["submissions"][0]["id"] == sid
         assert c.get(f"/api/teacher/{tt}/submissions/{sid}/audio").status_code == 200
+        # přehled jen s klíčem
+        assert c.get("/api/admin/overview").status_code == 401
+        assert c.get("/api/admin/overview", headers={"X-Admin-Key": "x"}).status_code == 401
+        hdr = {"X-Admin-Key": (tmp_path / "admin_key").read_text()}
+        o = c.get("/api/admin/overview", headers=hdr).json()
+        assert o["stats"] == {"assignments": 1, "submissions": 1, "week": 1, "pending": 0, "failed": 0}
+        assert o["assignments"][0]["n_submissions"] == 1
+        assert o["recent"][0]["id"] == sid and o["recent"][0]["measures_to_fix"] == 0
         # cizí token nevidí nahrávku
         assert c.get(f"/api/student/xxx/submissions/{sid}").status_code == 404
         assert c.delete(f"/api/teacher/{tt}/submissions/{sid}").json()["ok"]
         assert c.get(f"/api/teacher/{tt}").json()["submissions"] == []
+        aid = o["assignments"][0]["id"]
+        assert c.delete(f"/api/admin/assignments/{aid}").status_code == 401
+        assert c.delete(f"/api/admin/assignments/{aid}", headers=hdr).json()["ok"]
+        assert c.get(f"/api/teacher/{tt}").status_code == 404
+        assert not (tmp_path / "assignments" / aid).exists()
