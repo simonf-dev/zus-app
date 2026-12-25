@@ -6,7 +6,7 @@ import json
 import os
 import sqlite3
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS assignment (
@@ -72,6 +72,12 @@ CREATE TABLE IF NOT EXISTS lesson (  -- zapsaná hodina; úkoly platí od hodiny
     review TEXT NOT NULL            -- JSON: jak dopadly úkoly od minula a co s nimi dál
 );
 CREATE INDEX IF NOT EXISTS lesson_student ON lesson(student_id, held_at);
+CREATE TABLE IF NOT EXISTS badge (  -- získané stupně odznaků, už se neodebírají
+    student_id TEXT NOT NULL REFERENCES student(id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    level INTEGER NOT NULL,
+    PRIMARY KEY (student_id, key)
+);
 CREATE TABLE IF NOT EXISTS session (
     token_hash TEXT PRIMARY KEY,
     account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
@@ -225,8 +231,11 @@ class DB:
             """SELECT s.id, s.created_at, s.status, s.error, s.summary, s.duration_s, s.student_id, s.comment, s.starred, s.teacher_seen,
                       st.name AS student_name, a.id AS assignment_id, a.title, a.teacher_token,
                       json_extract(s.result, '$.summary.measures_to_fix') AS measures_to_fix,
+                      json_extract(s.result, '$.summary.measures_played') AS measures_played,
+                      json_array_length(s.result, '$.measures') AS measures_total,
                       json_extract(s.result, '$.summary.measures_warn') AS measures_warn,
                       json_extract(s.result, '$.tempo.played_bpm') AS played_bpm,
+                      json_extract(s.result, '$.audio_only') AS audio_only,
                       json_extract(s.result, '$.mismatch') AS mismatch
                FROM submission s JOIN assignment a ON a.id = s.assignment_id LEFT JOIN student st ON st.id = s.student_id
                WHERE ?1 IS NULL OR s.student_id = ?1
@@ -267,7 +276,7 @@ class DB:
         """Dvojice žák–úkol podle student_id, assignment_id nebo tokenu odkazu."""
         assert field in ("student_id", "assignment_id", "token")
         rows = self.conn().execute(
-            f"""SELECT p.*, st.name AS student_name, st.token AS home_token, a.title, a.tempo_bpm, a.teacher_token, a.preset, a.goal, a.note, a.ended_at,
+            f"""SELECT p.*, st.name AS student_name, st.token AS home_token, a.title, a.musicxml_path, a.tempo_bpm, a.teacher_token, a.preset, a.goal, a.note, a.ended_at,
                        (SELECT COUNT(*) FROM submission s WHERE s.assignment_id = p.assignment_id AND s.student_id = p.student_id AND s.comment_seen = 0) AS new_comments,
                        (SELECT COUNT(*) FROM submission s WHERE s.assignment_id = p.assignment_id AND s.student_id = p.student_id) AS n_submissions,
                        (SELECT MAX(created_at) FROM submission s WHERE s.assignment_id = p.assignment_id AND s.student_id = p.student_id) AS last_submission_at
@@ -296,7 +305,10 @@ class DB:
 
     def submissions(self, assignment_id: str) -> list[dict]:
         rows = self.conn().execute(
-            """SELECT s.id, s.assignment_id, s.created_at, s.status, s.error, s.summary, s.duration_s, s.student_id, s.comment, s.comment_seen, s.starred, s.audio_path, st.name AS student_name
+            """SELECT s.id, s.assignment_id, s.created_at, s.status, s.error, s.summary, s.duration_s, s.student_id, s.comment, s.comment_seen, s.starred, s.audio_path, st.name AS student_name,
+                      json_extract(s.result, '$.summary.measures_to_fix') AS measures_to_fix,
+                      json_extract(s.result, '$.summary.measures_played') AS measures_played,
+                      json_array_length(s.result, '$.measures') AS measures_total, json_extract(s.result, '$.mismatch') AS mismatch
                FROM submission s LEFT JOIN student st ON st.id = s.student_id WHERE s.assignment_id = ? ORDER BY s.created_at DESC""",
             (assignment_id,),
         ).fetchall()
@@ -311,6 +323,21 @@ class DB:
             (student_id, last[0]["held_at"] if last else ""),
         )
         return {r["assignment_id"]: r["n"] for r in rows}
+
+    def earned(self, student_id: str) -> dict[str, int]:
+        return {r["key"]: r["level"] for r in self.conn().execute("SELECT key, level FROM badge WHERE student_id = ?", (student_id,))}
+
+    def save_badges(self, student_id: str, levels: dict[str, int]) -> None:
+        with self.conn() as c:
+            c.executemany(
+                "INSERT INTO badge VALUES (?,?,?) ON CONFLICT (student_id, key) DO UPDATE SET level = MAX(level, excluded.level)",
+                [(student_id, k, v) for k, v in levels.items()],
+            )
+
+    def requeue_all(self) -> None:
+        """Vyhodnotí znovu všechny hotové nahrávky (po změně toho, co výsledek obsahuje)."""
+        with self.conn() as c:
+            c.execute("UPDATE submission SET status = 'queued' WHERE status = 'done'")
 
     # --- hodiny ------------------------------------------------------------
     def lessons(self, student_id: str) -> list[dict]:

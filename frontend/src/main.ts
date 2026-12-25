@@ -33,6 +33,7 @@ function askLogin() {
 }
 
 async function route() {
+  document.body.classList.remove("score-full", "score-dock"); // kdyby se odešlo z velkých not
   if (!me) return askLogin();
   const p = location.pathname.replace(/\/+$/, "") || "/";
   showNav(p);

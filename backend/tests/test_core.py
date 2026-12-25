@@ -118,6 +118,31 @@ def test_api_flow(tmp_path, monkeypatch):
         pid = create_piece().json()["id"]
         assert c.get(f"/api/pieces/{pid}/score").status_code == 200
         assert c.delete(f"/api/pieces/{lib['library'][0]['id']}").status_code == 400
+        # PDF: stránky jako obrázky, nahrávka se jen uloží k poslechu
+        from PIL import Image
+
+        Image.new("RGB", (600, 800), "white").save(tmp_path / "n.pdf", save_all=True, append_images=[Image.new("RGB", (600, 800), "white")])
+        up = lambda data: c.post("/api/pieces", data={"title": "PDF"}, files={"musicxml": ("n.pdf", data)})  # noqa: E731
+        assert up(b"%PDF-1.4 broken").status_code == 400
+        pdf = up((tmp_path / "n.pdf").read_bytes()).json()["id"]
+        assert c.get(f"/api/pieces/{pdf}").json()["pages"] == 2 and c.get(f"/api/pieces/{pdf}/pages/2").headers["content-type"] == "image/png"
+        assert c.get(f"/api/pieces/{pdf}/pages/3").status_code == 404
+        pt = assign(jan, piece=pdf, goal=2).json()["teacher_token"]
+        ps = appmod.db.assigned("student_id", jan)[0]["token"]
+        assert c.get(f"/api/teacher/{pt}").json()["pages"] == 2 and c.get(f"/api/student/{ps}/pages/1").status_code == 200
+        with open(os.path.join(RECS, "03_cisty_valcik.wav"), "rb") as f:
+            sid = c.post(f"/api/student/{ps}/submissions", files={"audio": ("n.wav", f, "audio/wav")}).json()["id"]
+        for _ in range(240):
+            s = c.get(f"/api/student/{ps}/submissions/{sid}").json()
+            if s["status"] in ("done", "failed"):
+                break
+            time.sleep(0.5)
+        assert s["result"]["audio_only"] and s["duration_s"] > 20 and c.get(f"/api/student/{ps}/submissions/{sid}/audio").status_code == 200, s
+        t = c.get(f"/api/teacher/{pt}").json()
+        assert t["played"] == 1 and t["submissions"][0]["audio_only"] == 1
+        assert c.post(f"/api/teacher/{pt}/settings", data={"preset": "strict", "goal": 3}).json() == {"requeued": 0}
+        c.delete(f"/api/teacher/{pt}")
+        c.delete(f"/api/pieces/{pdf}")
         # stejná skladba, každý žák svoje nastavení
         assert assign(eva, piece="../x").status_code == 404 and assign(eva, piece=pid, tempo_bpm=1).status_code == 400
         tt = assign(eva, piece=pid, preset="advanced", goal=5, note=" Pomalu. ").json()["teacher_token"]
@@ -203,7 +228,7 @@ def test_api_flow(tmp_path, monkeypatch):
 
         # změna přísnosti přehodnotí nahrávky
         assert c.post(f"/api/teacher/{tt}/settings", data={"preset": "x"}).status_code == 400
-        assert c.post(f"/api/teacher/{tt}/settings", data={"preset": "strict", "skip": ["pitch", "rhythm", "tempo"]}).status_code == 400
+        assert c.post(f"/api/teacher/{tt}/settings", data={"preset": "strict", "skip": ["pitch", "rhythm", "tempo", "clean"]}).status_code == 400
         assert c.post(f"/api/teacher/{tt}/settings", data={"preset": "relaxed", "skip": ["rhythm"]}).json() == {"requeued": 1}
         assert c.post(f"/api/teacher/{tt}/settings", data={"preset": "relaxed", "skip": ["rhythm"], "note": "Jen vzkaz"}).json() == {"requeued": 0}
         assert c.get(f"/api/teacher/{jan_tt}").json()["thresholds"]["skip"] == []  # Jana se to netýká
@@ -218,6 +243,8 @@ def test_api_flow(tmp_path, monkeypatch):
 
         # hodina: úkol platí dál s novým cílem, počítá se od nuly; pak končí
         time.sleep(1.1)
+        got = {b["key"]: b for b in d["badges"]["items"]} if (d := c.get(f"/api/admin/students/{eva}").json()) else {}
+        assert (got["plays"]["value"], got["streak"]["value"], got["clean"]["level"], d["badges"]["streak"]) == (1, 1, 1, 1)
         body = {"note": "Pěkně", "private_note": "tajné", "next_date": "2027-01-08", "tasks": [{"token": tt, "keep": True, "goal": 7, "note": "Zpaměti"}, {"token": jan_tt, "keep": False}]}
         assert c.post(f"/api/admin/students/{eva}/lessons", json=body).json()["ok"]
         d = c.get(f"/api/admin/students/{eva}").json()
@@ -389,3 +416,93 @@ def test_short_held_notes_are_not_errors(tmp_path):
     r = analyze(xml, p, thresholds=PRESETS["beginner"])
     held = [n for a, n in zip(r["notes"], r["notes"][1:]) if n["rhythm_status"] == "error"]
     assert not held, held
+
+
+def _play_events(path, events, sr=16000):
+    """Housle z úseků (začátek, konec, midi na začátku, midi na konci)."""
+    import soundfile as sf
+
+    rng = np.random.default_rng(1)
+    y = rng.normal(size=int((max(e[1] for e in events) + 0.6) * sr)) * 0.001
+    for a, b, m0, m1 in events:
+        n = int((b - a) * sr)
+        t = np.arange(n) / sr
+        f = 440 * 2 ** ((np.linspace(m0, m1, n) - 69) / 12)
+        ph = 2 * np.pi * np.cumsum(f) / sr
+        x = sum(np.sin(k * ph + k) / k**1.1 for k in range(1, 9))
+        env = np.minimum(1, np.minimum((t + 0.004) / 0.03, (t[-1] - t + 0.006) / 0.03))
+        i = int(a * sr)
+        y[i : i + n] += 0.13 * x * env
+    sf.write(path, y.astype(np.float32), sr)
+
+
+def test_mistakes_are_named(tmp_path):
+    """Špatný tón, zavadění, sjezd, mezera a krátká nota se popíšou konkrétně."""
+    from zus.explain import written_name
+
+    assert [written_name(x) for x in ("B-4", "B4", "F#5", "E-3", "G3", "C5")] == ["b¹", "h¹", "fis²", "es", "g", "c²"]
+    xml = os.path.join(SCORES, "valcik_amoll.musicxml")
+    sc = load_score(xml, 80)
+    base = [[0.3 + n.start_s, 0.3 + n.start_s + n.dur_s, n.midi, n.midi] for n in sc.notes]
+
+    def run(change):
+        ev = [list(x) for x in base]
+        ev = change(ev) or ev
+        _play_events(str(tmp_path / "a.wav"), ev)
+        r = analyze(xml, str(tmp_path / "a.wav"), tempo_bpm=80, thresholds=PRESETS["beginner"])
+        return [(d["kind"], d["measure_idx"], d["note_index"], d["text"]) for m in r["measures"] for d in m["details"]], [(d["kind"], d["measure_idx"], d["note_index"], d["text"]) for d in r["clean"]]
+
+    assert run(lambda ev: None) == ([], [])
+    k = 7
+    n = sc.notes[k]
+    where = (n.measure_idx, n.note_index)
+
+    def wrong(ev):
+        ev[k][2] = ev[k][3] = n.midi + 3
+
+    errs, _ = run(wrong)
+    assert [(d[0], d[1:3]) for d in errs] == [("wrong", where)] and errs[0][3] == "místo a¹ zaznělo znovu c².", errs
+
+    def graze(ev):
+        a, b, m, _ = ev[k]
+        mid = (a + b) / 2
+        return ev[:k] + [[a, mid - 0.06, m, m], [mid - 0.06, mid + 0.06, m + 5, m + 5], [mid + 0.06, b, m, m]] + ev[k + 1 :]
+
+    errs, clean = run(graze)
+    assert errs == [] and [(d[0], d[1:3]) for d in clean] == [("graze", where)], (errs, clean)
+
+    j = next(i for i in range(3, len(base)) if abs(sc.notes[i].midi - sc.notes[i - 1].midi) >= 3)
+
+    def slide(ev):
+        a, _, m, _ = ev[j]
+        ev[j - 1][1] = a - 0.12
+        ev[j][0] = a + 0.12
+        return ev[:j] + [[a - 0.12, a + 0.12, ev[j - 1][2], m]] + ev[j:]
+
+    _, clean = run(slide)
+    assert [d[0] for d in clean] == ["slide"] and clean[0][1:3] == (sc.notes[j].measure_idx, sc.notes[j].note_index), clean
+
+    def gap(ev):
+        ev[k][1] -= 0.3
+
+    errs, clean = run(gap)
+    assert errs == [] and [d[0] for d in clean] == ["gap"] and clean[0][2] == sc.notes[k + 1].note_index, (errs, clean)
+
+
+def test_badges():
+    from datetime import date
+
+    from zus import badges
+
+    def play(day, title="A", fix=0, played=10, hour="20:00:00"):
+        return {"created_at": f"2026-12-{day:02d}T{hour}+00:00", "title": title, "measures_to_fix": fix, "measures_played": played, "measures_total": 10, "duration_s": 90}
+
+    plays = [play(1, fix=6), play(2, fix=1, played=5), play(3, fix=3), play(7, "B", fix=1), play(8, "B", hour="23:30:00")]
+    lessons = [{"review": [{"goal": 3, "played": 3}, {"goal": None, "played": 0}]}, {"review": [{"goal": 3, "played": 2}]}, {"review": []}]
+    v, now = badges.counts(plays, lessons, today=date(2026, 12, 10))
+    # 8. 12. ve 23:30 UTC je v Praze už 9. 12.
+    assert v == {"streak": 3, "goals": 1, "improved": 1, "clean": 1, "plays": 5, "loyal": 3, "pieces": 2, "minutes": 7} and now == 1
+    o = {b["key"]: b for b in badges.overview(v, {"plays": 2})}
+    assert (o["streak"]["level"], o["streak"]["next"]) == (1, 7)
+    assert (o["plays"]["level"], o["plays"]["next"]) == (2, 100)  # získaný stupeň zůstává
+    assert badges.counts([], [], date(2026, 12, 10))[1] == 0

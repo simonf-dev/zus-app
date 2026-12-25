@@ -11,6 +11,7 @@ const CHECKS: [string, string][] = [
   ["pitch", "Intonace"],
   ["rhythm", "Rytmus"],
   ["tempo", "Tempo"],
+  ["clean", "Čistota (cizí tóny, mezery)"],
 ];
 
 export const levelName = (preset: string) => LEVELS[preset]?.name.toLowerCase() ?? preset;
@@ -18,7 +19,7 @@ export const levelName = (preset: string) => LEVELS[preset]?.name.toLowerCase() 
 /** Popis nastavení jednou větou, pro hlavičku úkolu. */
 export function ratingText(a: Assignment): string {
   const skip = a.thresholds.skip || [];
-  const parts = CHECKS.filter(([k]) => !skip.includes(k)).map(([, l]) => l.toLowerCase());
+  const parts = CHECKS.filter(([k]) => !skip.includes(k)).map(([, l]) => l.toLowerCase().replace(/ \(.*/, ""));
   return `Přísnost: ${levelName(a.preset)} · hodnotí se ${parts.join(", ")}`;
 }
 
@@ -50,7 +51,7 @@ export function planFields(a?: Assignment): HTMLElement[] {
   return [
     h("label", {}, "Kolikrát zahrát do příští hodiny", h("input", { type: "number", name: "goal", min: 0, max: 50, step: 1, inputmode: "numeric", placeholder: "neurčeno", value: a ? (a.goal ?? "") : 5 })),
     h("label", {}, "Vzkaz k úkolu", h("textarea", { name: "note", rows: 3, maxlength: 1000, placeholder: "Na co si dát pozor, jak cvičit…" }, a?.note ?? "")),
-    h("label", {}, "Tempo (dob za minutu)", h("input", { type: "number", name: "tempo_bpm", min: 20, max: 300, step: "any", inputmode: "decimal", placeholder: "podle not", value: a?.tempo_bpm ?? "" })),
+    h("label", {}, "Tempo (dob za minutu)", h("input", { type: "number", name: "tempo_bpm", min: 20, max: 300, step: "any", inputmode: "decimal", placeholder: "podle not", value: a?.tempo_bpm || "" })),
   ];
 }
 

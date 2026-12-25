@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .align import Alignment
+from .explain import explain
 from .pitch import HOP_S, PitchTrack
 from .refine import refine_midi
 from .score import Score
@@ -26,7 +27,7 @@ PRESETS: dict[str, dict] = {
     "advanced": {"cents_ok": 20, "cents_err": 35, "rhythm_ok_beat": 0.18, "rhythm_err_beat": 0.33, "tempo_warn": 0.20, "tempo_ok": 0.10, "warn_min": 2, "after_hold": None},
     "strict": {"cents_ok": 15, "cents_err": 30, "rhythm_ok_beat": 0.12, "rhythm_err_beat": 0.25, "tempo_warn": 0.15, "tempo_ok": 0.05, "warn_min": 1, "after_hold": None},
 }
-CHECKS = ("pitch", "rhythm", "tempo")  # co se dá v nastavení úkolu vypnout (thresholds["skip"])
+CHECKS = ("pitch", "rhythm", "tempo", "clean")  # co se dá v nastavení úkolu vypnout (thresholds["skip"])
 DEFAULT_THRESHOLDS = PRESETS["strict"]
 
 CONF_THR = 0.5  # okna s nižší jistotou se ignorují
@@ -63,6 +64,7 @@ class NoteEval:
     onset_s: float | None = None
     onset_dev_s: float | None = None
     rhythm_dev_beats: float | None = None
+    rhythm_signed: float = 0.0  # > 0 přišla pozdě
     onset_supported: bool = False
     wrong_note: bool = False
     after_hold: bool = False
@@ -348,6 +350,7 @@ def evaluate(score: Score, track: PitchTrack, al: Alignment, onset_env: np.ndarr
         mag = min(abs(dev_abs), abs(dev_ioi))
         ev.onset_dev_s = dev_abs
         ev.rhythm_dev_beats = mag / (beat_s * b_l)
+        ev.rhythm_signed = dev_abs if abs(dev_abs) <= abs(dev_ioi) else dev_ioi
         # po vynechané nebo špatné notě je nástup posunutý strukturálně, ne rytmicky
         if not ev.onset_supported or prev != i - 1 or evs[prev].wrong_note or ev.wrong_note:
             ev.rhythm_status = "uncertain"
@@ -420,10 +423,13 @@ def evaluate(score: Score, track: PitchTrack, al: Alignment, onset_env: np.ndarr
     out["match_ratio"] = round(len(good) / len(measured), 3) if measured else None
     out["mismatch"] = mismatch
     out["summary"]["tips"] = [] if mismatch else _tips(notes, evs, strings, tuning, th)
+    if not mismatch:
+        explain(score, track, evs, extra_out, out, applied, beat_s * b_g, th, audio_offset_s)
     if mismatch:
         out["summary"]["text"] = "nahrávka neodpovídá zadaným notám – je to správná skladba a správné tempo?"
         out["summary"]["measures_to_fix"] = 0
         out["summary"]["measures_warn"] = 0
+        out["clean"] = []
     return out
 
 
@@ -748,6 +754,7 @@ def _build_output(score, track, evs, extras, th, a_g, b_g, applied, tuning, off)
             "text": ", ".join(parts),
             "measures_to_fix": to_fix,
             "measures_warn": warn_m,
+            "measures_played": len(measures) - len(unplayed_m),
             "status_counts": status_counts,
             "tempo_text": tempo_text,
         },

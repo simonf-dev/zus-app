@@ -56,6 +56,9 @@ export function goalBar(g: Goal): HTMLElement | null {
   );
 }
 
+/** „tempo 96“; 0 = neurčené (noty v PDF). */
+export const tempoText = (bpm: number) => (bpm ? `tempo ${Math.round(bpm)}` : "");
+
 /** Datum bez času; bere RRRR-MM-DD i celé ISO. */
 export function formatDay(iso: string): string {
   const d = iso.length === 10 ? new Date(`${iso}T12:00`) : new Date(iso);

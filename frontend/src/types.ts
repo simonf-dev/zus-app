@@ -18,7 +18,35 @@ export interface NoteResult {
   confidence: number;
 }
 
+/** Jedna pojmenovaná chyba: která nota a co se s ní stalo. */
+export interface Detail {
+  kind: string;
+  severity: "error" | "warn" | "info";
+  measure: string;
+  measure_idx: number;
+  note_index: number | null;
+  text: string;
+  start_ms: number;
+  end_ms: number;
+}
+
+export interface Badge {
+  key: string;
+  name: string;
+  what: string;
+  level: number;
+  levels: number;
+  value: number;
+  next: number | null;
+}
+
+export interface Badges {
+  streak: number;
+  items: Badge[];
+}
+
 export interface MeasureResult {
+  details?: Detail[];
   measure: string;
   measure_idx: number;
   status: "ok" | "warn" | "error" | "uncertain";
@@ -31,8 +59,11 @@ export interface MeasureResult {
 }
 
 export interface AnalysisResult {
+  /** noty v PDF: jen nahrávka k poslechu, bez hodnocení */
+  audio_only?: boolean;
   notes: NoteResult[];
   measures: MeasureResult[];
+  clean?: Detail[];
   tempo: { expected_bpm: number; played_bpm: number | null; ratio: number | null; text: string | null };
   tuning: { offset_cents: number; applied_cents: number };
   summary: { text: string; measures_to_fix: number; measures_warn: number;
@@ -55,11 +86,14 @@ export interface Assignment {
   ended_at: string | null;
   note: string | null;
   has_sample: boolean;
+  /** počet stránek u not v PDF, 0 = MusicXML s hodnocením */
+  pages: number;
   student: { id: string; name: string } | null;
   played: number;
 }
 
 export interface PupilTask extends Assignment {
+  badges: Badges;
   submissions: SubmissionSummary[];
 }
 
@@ -79,6 +113,10 @@ export interface SubmissionSummary {
   comment: string | null;
   comment_seen?: number;
   starred: number;
+  measures_to_fix?: number | null;
+  measures_played?: number | null;
+  measures_total?: number | null;
+  mismatch?: number | null;
 }
 
 export interface Submission extends SubmissionSummary {
@@ -94,6 +132,7 @@ export interface Recording extends SubmissionSummary {
   measures_to_fix: number | null;
   measures_warn: number | null;
   played_bpm: number | null;
+  audio_only: number | null;
   mismatch: number | null;
 }
 
@@ -136,6 +175,7 @@ export interface Overview {
 }
 
 interface AssignedTask extends Goal {
+  /** 0 = neurčené (noty v PDF) */
   ended_at: string | null;
   title: string;
   tempo_bpm: number;
@@ -145,14 +185,16 @@ interface AssignedTask extends Goal {
 
 export interface StudentDetail {
   student: Pick<Student, "id" | "name" | "username" | "created_at">;
-  assignments: (AssignedTask & { teacher_token: string; preset: string; note: string | null })[];
+  assignments: (AssignedTask & { teacher_token: string; pages: number; preset: string; note: string | null })[];
   lessons: Lesson[];
+  badges: Badges;
   pieces: Pieces;
   submissions: Recording[];
 }
 
 export interface PupilHome {
   name: string;
+  badges: Badges;
   lesson: Pick<Lesson, "held_at" | "next_date" | "note"> | null;
   assignments: (AssignedTask & { token: string; new_comments: number })[];
 }
@@ -175,6 +217,8 @@ export interface Piece {
   composer?: string | null;
   tempo_bpm: number;
   has_sample?: boolean;
+  pdf?: boolean;
+  pages?: number;
   mine?: boolean;
 }
 

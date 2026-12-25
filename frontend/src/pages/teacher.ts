@@ -1,9 +1,10 @@
 import { api } from "../api";
-import { action, formatDate, formatDuration, go, formatDay, goalBar, h } from "../dom";
-import { resultView } from "../result-view";
+import { action, formatDate, formatDuration, go, formatDay, goalBar, h, tempoText } from "../dom";
+import { audioView, plainScore, resultView, scoreFrame } from "../result-view";
 import type { TeacherTask } from "../types";
 import { reviewText } from "./lesson";
 import { planFields, ratingData, ratingFields, ratingText } from "./rating";
+import { progressCard } from "./progress";
 import { recordingList, refreshWhilePending } from "./recordings";
 
 /** Úkol jednoho žáka: plnění, nahrávky, nastavení. */
@@ -24,8 +25,9 @@ export async function teacherPage(root: HTMLElement, token: string): Promise<voi
   root.replaceChildren(
     h("a", { href: home, "data-link": true, class: "back" }, `← ${a.student?.name ?? "Přehled"}`),
     h("h1", {}, a.title),
-    h("div", { class: "muted" }, `Tempo ${Math.round(a.tempo_bpm)} · ${ratingText(a)}`),
+    h("div", { class: "muted facts" }, [tempoText(a.tempo_bpm), a.pages ? "noty v PDF, jen nahrávání bez hodnocení" : ratingText(a)].filter(Boolean).join(" · ")),
     h("div", { class: "card" }, h("h2", {}, "Kolikrát zahráno"), goal ?? h("p", {}, `${a.played}× od poslední hodiny. Cíl nastavíte níže.`), ...a.history.map((x) => h("div", { class: "past small" }, h("span", { class: "muted" }, `Hodina ${formatDay(x.held_at)}`), h("span", {}, reviewText(x))))),
+    progressCard(a.submissions) ?? "",
     h("div", { class: "card" }, h("h2", {}, "Nahrávky"), recordingList(a.submissions, {}, "Zatím žádná nahrávka.")),
     settings(token, a, reload),
     h("div", { class: "row end" }, toggle, action("Smazat úkol", remove, `Smazat úkol „${a.title}“ i s nahrávkami (${a.submissions.length})? Nejde to vrátit.`)),
@@ -35,7 +37,8 @@ export async function teacherPage(root: HTMLElement, token: string): Promise<voi
 
 /** Jedna nahrávka: výsledek a komentář. */
 export async function recordingPage(root: HTMLElement, token: string, id: string): Promise<void> {
-  const [a, s, xml] = await Promise.all([api.teacherTask(token), api.submission("teacher", token, id), api.score("teacher", token)]);
+  const [a, s] = await Promise.all([api.teacherTask(token), api.submission("teacher", token, id)]);
+  const sheet = await api.sheet("teacher", token, a.pages);
   document.title = `${a.title} – nahrávka`;
   const base = `/ucitel/${encodeURIComponent(token)}`;
   void api.viewed(token, id, true).catch(() => {});
@@ -56,19 +59,25 @@ export async function recordingPage(root: HTMLElement, token: string, id: string
     h("div", { class: "card" }, head, body, h("div", { class: "row end" }, action("Smazat nahrávku", remove, "Opravdu smazat tuto nahrávku? Nejde to vrátit."))),
     commentForm(token, id, s.comment ?? ""),
   );
-  if (s.status === "done" && s.result) await resultView(body, xml, s.result, api.audioUrl("teacher", token, id));
+  if (s.status === "done" && (s.result?.audio_only || typeof sheet !== "string")) {
+    const frame = scoreFrame();
+    const listen = h("div");
+    audioView(listen, api.audioUrl("teacher", token, id));
+    body.append(listen, frame.el);
+    await plainScore(frame, sheet);
+  } else if (s.status === "done" && s.result) await resultView(body, sheet as string, s.result, api.audioUrl("teacher", token, id));
   else body.append(h("p", {}, s.status === "failed" ? s.error || "Analýza selhala." : "Nahrávka se ještě vyhodnocuje. Obnovte stránku za chvíli."));
 }
 
 function settings(token: string, a: TeacherTask, reload: () => Promise<void>) {
   const save = h("button", { type: "submit", class: "primary" }, "Uložit");
   const err = h("div", { class: "error", role: "alert" });
-  const form = h("form", {}, ...planFields(a), ...ratingFields(a), h("p", { class: "muted small" }, "Když změníte přísnost nebo tempo, nahrávky se samy přehodnotí."), err, save);
+  const form = h("form", {}, ...planFields(a), ...(a.pages ? [] : [...ratingFields(a), h("p", { class: "muted small" }, "Když změníte přísnost nebo tempo, nahrávky se samy přehodnotí.")]), err, save);
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     save.disabled = true;
     try {
-      await api.setRating(token, ratingData(form));
+      await api.setRating(token, a.pages ? withPreset(ratingData(form), a) : ratingData(form));
       await reload();
       window.scrollTo(0, 0);
     } catch (ex) {
@@ -77,6 +86,12 @@ function settings(token: string, a: TeacherTask, reload: () => Promise<void>) {
     }
   });
   return h("div", { class: "card" }, h("h2", {}, "Nastavení úkolu"), a.student ? h("p", { class: "muted small" }, `Platí jen pro žáka ${a.student.name}.`) : null, form);
+}
+
+/** Úkol s PDF nemá pole pro přísnost, server ji ale čeká. */
+function withPreset(fd: FormData, a: TeacherTask) {
+  fd.set("preset", a.preset);
+  return fd;
 }
 
 function commentForm(token: string, id: string, comment: string) {

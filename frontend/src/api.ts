@@ -40,6 +40,12 @@ async function text(url: string): Promise<string> {
   return r.text();
 }
 
+export type Sheet = string | string[];
+
+async function sheet(base: string, pages: number): Promise<Sheet> {
+  return pages ? Array.from({ length: pages }, (_, i) => `${base}/pages/${i + 1}`) : text(`${base}/score`);
+}
+
 export const api = {
   me: () => call<Me>("/me"),
   login: (username: string, password: string) => call<Me>("/login", "POST", { username, password }),
@@ -60,7 +66,8 @@ export const api = {
   piece: (id: string) => call<Piece>(`/pieces/${id}`),
   createPiece: (body: FormData) => req<{ id: string }>("/api/pieces", { method: "POST", body }),
   deletePiece: (id: string) => call(`/pieces/${id}`, "DELETE"),
-  pieceScore: (id: string) => text(`/api/pieces/${id}/score`),
+  /** Noty: adresy stránek PDF, nebo MusicXML. */
+  pieceSheet: (id: string, pages: number): Promise<Sheet> => sheet(`/api/pieces/${id}`, pages),
   pieceSampleUrl: (id: string) => `/api/pieces/${id}/sample`,
   setSample: (id: string, file: File) => {
     const body = new FormData();
@@ -77,7 +84,7 @@ export const api = {
   commentSeen: (token: string, id: string) => call(task("student", token, `/submissions/${id}/seen`), "POST"),
   teacherTask: (token: string) => call<TeacherTask>(task("teacher", token)),
   pupilTask: (token: string) => call<PupilTask>(task("student", token)),
-  score: (role: Role, token: string) => text("/api" + task(role, token, "/score")),
+  sheet: (role: Role, token: string, pages: number): Promise<Sheet> => sheet("/api" + task(role, token), pages),
   submission: (role: Role, token: string, id: string) => req<Submission>(`/api/${role}/${encodeURIComponent(token)}/submissions/${id}`),
   audioUrl: (role: Role, token: string, id: string) => `/api/${role}/${encodeURIComponent(token)}/submissions/${id}/audio`,
   deleteSubmission: (token: string, id: string) => req<{ ok: boolean }>(`/api/teacher/${encodeURIComponent(token)}/submissions/${id}`, { method: "DELETE" }),

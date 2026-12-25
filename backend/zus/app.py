@@ -27,8 +27,9 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Respon
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from . import auth
+from . import auth, badges
 from .db import DB, now
+from .pdf import is_pdf, page_count, page_path, render as render_pdf
 from .evaluate import CHECKS, PRESETS
 
 log = logging.getLogger("zus")
@@ -78,8 +79,6 @@ def _new_student(name: str) -> str:
 
 def _own_assignments() -> None:
     """Převod na úkoly jen pro jednoho žáka: sdílené úkoly se rozdělí, vlastní noty se přesunou do skladeb."""
-    if db.version() >= 1:
-        return
     bundled = set()
     for folder in (LIBRARY_DIR, DEMO_DIR):
         for name in os.listdir(folder):
@@ -125,7 +124,16 @@ def _own_assignments() -> None:
             db.split_assignment(a, new, pair["student_id"], moved)
             for sid in moved:
                 _remove_audio(old[sid])
-    db.set_version(1)
+
+
+def _migrate() -> None:
+    """Jednorázové převody dat, číslo verze drží databáze."""
+    if db.version() < 1:
+        _own_assignments()
+        db.set_version(1)
+    if db.version() < 2:
+        db.requeue_all()  # slovní popisy chyb a čistota hry
+        db.set_version(2)
 
 
 # ---------------------------------------------------------------------------
@@ -138,12 +146,29 @@ def _run_analysis(musicxml: str, audio: str, tempo: float, thresholds: dict, bac
     from .audio import transcode_for_playback
     from .pipeline import analyze
 
+    if is_pdf(musicxml):
+        return _recording_only(audio)
     res = analyze(musicxml, audio, tempo_bpm=tempo, thresholds=thresholds, backend=backend, model=model)
     try:
         transcode_for_playback(audio, playback_path(audio))
     except Exception:  # noqa: BLE001 – přehrávání pak použije originál
         log.exception("převod pro přehrávání selhal")
     return res
+
+
+def _recording_only(audio: str) -> dict:
+    """Noty v PDF nejde s hrou porovnat: nahrávka se jen připraví k poslechu."""
+    import time
+
+    from .audio import decode, SR, transcode_for_playback
+
+    t = time.perf_counter()
+    try:
+        transcode_for_playback(audio, playback_path(audio))
+    except Exception:
+        raise ValueError("Nahrávku se nepodařilo přečíst. Zkuste ji pořídit znovu.")
+    duration = round(len(decode(playback_path(audio))) / SR, 2)
+    return {"audio_only": True, "summary": {"text": "bez hodnocení"}, "audio": {"duration_s": duration}, "timings_s": {"total": round(time.perf_counter() - t, 3)}}
 
 
 def _warmup() -> bool:
@@ -368,6 +393,7 @@ def _public(a: dict) -> dict:
         "ended_at": a["ended_at"],
         "note": a["note"],
         "has_sample": bool(_sample_path(a)),
+        "pages": page_count(a["musicxml_path"]) if is_pdf(a["musicxml_path"]) else 0,
     }
 
 
@@ -377,7 +403,7 @@ def _public(a: dict) -> dict:
 
 
 def _pieces() -> dict:
-    mine = [{**{k: p[k] for k in ("id", "title", "tempo_bpm")}, "has_sample": bool(p["sample_path"])} for p in db.pieces()]
+    mine = [{**{k: p[k] for k in ("id", "title", "tempo_bpm")}, "has_sample": bool(p["sample_path"]), "pdf": is_pdf(p["musicxml_path"])} for p in db.pieces()]
     return {"mine": mine, "library": list(LIBRARY.values())}
 
 
@@ -411,17 +437,20 @@ async def create_piece(title: str = Form(...), musicxml: UploadFile = File(...),
     raw = await musicxml.read(MAX_SCORE_BYTES + 1)
     if len(raw) > MAX_SCORE_BYTES:
         raise HTTPException(413, "Soubor s notami je příliš velký.")
+    pdf = b"%PDF-" in raw[:1024]
     try:
-        xml = _read_score_upload(musicxml.filename or "", raw)
+        content = raw if pdf else _read_score_upload(musicxml.filename or "", raw)
     except Exception:
         raise HTTPException(400, "Soubor .mxl se nepodařilo rozbalit.")
     pid = uuid.uuid4().hex
     pdir = os.path.join(DATA_DIR, "pieces", pid)
     os.makedirs(pdir, exist_ok=True)
-    path = os.path.join(pdir, "score.musicxml")
+    path = os.path.join(pdir, "score.pdf" if pdf else "score.musicxml")
     try:
         with open(path, "wb") as f:
-            f.write(xml)
+            f.write(content)
+        if pdf:
+            await asyncio.to_thread(_render_pdf, path)
         info = await asyncio.to_thread(_score_info, path, None)
         sample_path = await _store_sample(pdir, sample) if sample is not None and sample.filename else None
     except HTTPException:
@@ -431,15 +460,33 @@ async def create_piece(title: str = Form(...), musicxml: UploadFile = File(...),
     return {"id": pid}
 
 
+def _render_pdf(path: str) -> None:
+    try:
+        render_pdf(path)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 @app.get("/api/pieces/{pid}", dependencies=[Depends(_teacher)])
 def piece(pid: str):
     p = _piece(pid)
-    return {"id": pid, "title": p["title"], "composer": p.get("composer"), "tempo_bpm": p["tempo_bpm"], "has_sample": bool(p["sample_path"]), "mine": pid not in LIBRARY}
+    return {"id": pid, "title": p["title"], "composer": p.get("composer"), "tempo_bpm": p["tempo_bpm"], "has_sample": bool(p["sample_path"]), "mine": pid not in LIBRARY, "pages": page_count(p["musicxml_path"]) if is_pdf(p["musicxml_path"]) else 0}
 
 
 @app.get("/api/pieces/{pid}/score", dependencies=[Depends(_teacher)])
 def piece_score(pid: str):
     return FileResponse(_piece(pid)["musicxml_path"], media_type="application/vnd.recordare.musicxml+xml")
+
+
+@app.get("/api/pieces/{pid}/pages/{n}", dependencies=[Depends(_teacher)])
+def piece_page(pid: str, n: int):
+    return _page_response(_piece(pid)["musicxml_path"], n)
+
+
+def _page_response(score: str, n: int) -> FileResponse:
+    if not is_pdf(score) or not os.path.exists(page_path(score, n)):
+        raise HTTPException(404, "Stránka neexistuje.")
+    return FileResponse(page_path(score, n), media_type="image/png")
 
 
 @app.get("/api/pieces/{pid}/sample", dependencies=[Depends(_teacher)])
@@ -532,6 +579,8 @@ def _thresholds(preset: str, cents_ok: float | None = None, cents_err: float | N
 
 
 def _score_info(path: str, tempo_bpm: float | None) -> dict:
+    if is_pdf(path):
+        return dict(tempo_bpm=tempo_bpm or 0, beats_per_measure=0, n_notes=0)  # tempo 0 = neurčené
     from .score import load_score
 
     try:
@@ -554,8 +603,11 @@ def _store_assignment(student_id: str, title: str, score: str, tempo_bpm: float 
     aid = uuid.uuid4().hex
     adir = os.path.join(DATA_DIR, "assignments", aid)
     os.makedirs(os.path.join(adir, "submissions"), exist_ok=True)
-    path = os.path.join(adir, "score.musicxml")
+    path = os.path.join(adir, "score.pdf" if is_pdf(score) else "score.musicxml")
     shutil.copyfile(score, path)
+    if is_pdf(score):
+        for n in range(1, page_count(score) + 1):
+            shutil.copyfile(page_path(score, n), page_path(path, n))
     tokens = dict(student_token=secrets.token_urlsafe(16), teacher_token=secrets.token_urlsafe(20))
     db.create_assignment(id=aid, title=title, musicxml_path=path, preset=preset, thresholds=th, **info, **tokens, **extra)
     db.assign(aid, student_id, secrets.token_urlsafe(16))
@@ -588,8 +640,18 @@ def student_assignment(a: dict = Depends(_student_task)):
         **_public(a),
         "student": {"id": p["student_id"], "name": p["student_name"]},
         "played": db.played(p["student_id"]).get(a["id"], 0),
+        "badges": _badges(p["student_id"]),
         "submissions": [{k: v for k, v in s.items() if k != "audio_path"} for s in db.submissions(a["id"]) if s["student_id"] == p["student_id"]],
     }
+
+
+def _badges(student_id: str) -> dict:
+    """Odznaky žáka; nově dosažené stupně rovnou uloží."""
+    plays = [s for s in db.submission_list(student_id=student_id, limit=100000) if s["status"] == "done" and not s["mismatch"]]
+    values, streak = badges.counts(plays, db.lessons(student_id))
+    items = badges.overview(values, db.earned(student_id))
+    db.save_badges(student_id, {b["key"]: b["level"] for b in items if b["level"]})
+    return {"streak": streak, "items": items}
 
 
 @app.get("/api/home")
@@ -603,6 +665,7 @@ def pupil_home(user: dict = Depends(_user)):
     last = db.lessons(st["id"])[:1]
     return {
         "name": st["name"],
+        "badges": _badges(st["id"]),
         "lesson": {k: last[0][k] for k in ("held_at", "next_date", "note")} if last else None,
         "assignments": [{**{k: p[k] for k in keys}, "played": played.get(p["assignment_id"], 0)} for p in db.assigned("student_id", st["id"])],
     }
@@ -635,6 +698,8 @@ async def assignment_settings(
     th = _thresholds(preset, cents_ok, cents_err, skip)
     tempo = _tempo(tempo_bpm) or a["tempo_bpm"]
     db.update_assignment(a["id"], preset=preset, thresholds=th, tempo_bpm=tempo, **_plan(goal, note))
+    if is_pdf(a["musicxml_path"]):
+        return {"requeued": 0}
     if tempo == a["tempo_bpm"] and preset == a["preset"] and th == _current_thresholds(a):
         return {"requeued": 0}
     subs = db.submissions(a["id"])
@@ -665,6 +730,11 @@ def _delete_assignment(a: dict) -> None:
 @app.get("/api/{role}/{token}/sample")
 def sample_file(a: dict = Depends(_assignment)):
     return _sample_response(_sample_path(a))
+
+
+@app.get("/api/{role}/{token}/pages/{n}")
+def score_page(n: int, a: dict = Depends(_assignment)):
+    return _page_response(a["musicxml_path"], n)
 
 
 @app.get("/api/{role}/{token}/score")
@@ -846,9 +916,10 @@ def admin_student(sid: str):
     return {
         "student": {**_student_public(s), "username": acc["username"] if acc else None},
         "assignments": [
-            {**{k: p[k] for k in ("title", "tempo_bpm", "preset", "goal", "note", "ended_at", "teacher_token", "n_submissions", "last_submission_at")}, "played": played.get(p["assignment_id"], 0)} for p in mine
+            {**{k: p[k] for k in ("title", "tempo_bpm", "preset", "goal", "note", "ended_at", "teacher_token", "n_submissions", "last_submission_at")}, "played": played.get(p["assignment_id"], 0), "pages": int(is_pdf(p["musicxml_path"]))} for p in mine
         ],
         "lessons": db.lessons(sid),
+        "badges": _badges(sid),
         "pieces": _pieces(),
         "submissions": db.submission_list(student_id=sid),
     }
@@ -963,7 +1034,7 @@ async def admin_demo():
 
 
 _seed_accounts()
-_own_assignments()
+_migrate()
 
 
 @app.get("/api/health")

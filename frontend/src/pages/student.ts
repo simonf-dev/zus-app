@@ -1,19 +1,23 @@
 import { api, waitForResult } from "../api";
-import { formatDate, formatDuration, goalBar, h } from "../dom";
+import { formatDate, formatDuration, goalBar, h, tempoText } from "../dom";
 import { countIn, extFor, Recorder, TuningFork } from "../recorder";
-import { plainScore, resultView } from "../result-view";
+import { audioView, plainScore, resultView, scoreFrame } from "../result-view";
+import { newBadges, progressCard } from "./progress";
 import { levelName } from "./rating";
 import type { Assignment, SubmissionSummary } from "../types";
 
 const comment = (text: string) => h("blockquote", { class: "comment" }, h("b", {}, "Učitel: "), text);
 
 export async function studentPage(root: HTMLElement, token: string) {
-  const [a, xml] = await Promise.all([api.pupilTask(token), api.score("student", token)]);
+  const a = await api.pupilTask(token);
+  const sheet = await api.sheet("student", token, a.pages);
   document.title = `${a.title} – cvičení`;
   let subs = a.submissions;
 
   const goalBox = h("div", {}, a.ended_at ? null : goalBar(a));
-  const scoreBox = h("div", { class: "score" });
+  const score = scoreFrame(undefined, true); // nahrávat jde i nad velkými notami
+  const news = h("div");
+  const progress = h("div");
   const status = h("div", { class: "rec-status", "aria-live": "polite" });
   const levelBar = h("div", { class: "level" }, h("i"));
   const recBtn = h("button", { type: "button", class: "primary big" }, "● Nahrát");
@@ -35,7 +39,7 @@ export async function studentPage(root: HTMLElement, token: string) {
   root.replaceChildren(
     h("a", { href: "/", "data-link": true, class: "back" }, "← Moje úkoly"),
     h("h1", {}, a.title),
-    h("div", { class: "muted" }, `Tempo ${Math.round(a.tempo_bpm)} · přísnost: ${levelName(a.preset)}`),
+    h("div", { class: "muted facts" }, [tempoText(a.tempo_bpm), a.pages ? "bez hodnocení, poslechne si to učitel" : `přísnost: ${levelName(a.preset)}`].filter(Boolean).join(" · ")),
     goalBox,
     fromTeacher(a, token),
     h(
@@ -44,18 +48,20 @@ export async function studentPage(root: HTMLElement, token: string) {
       h("div", { class: "row center" }, forkBtn, recBtn),
       levelBar,
       status,
-      h("div", { class: "small muted" }, "Nejdřív se nalaď. Po stisku „Nahrát“ zazní jeden takt odpočtu, pak hraj. Po dohrání stiskni „Hotovo“."),
+      h("div", { class: "small muted" }, a.pages ? "Nejdřív se nalaď. Stiskni „Nahrát“ a hraj, po dohrání stiskni „Hotovo“." : "Nejdřív se nalaď. Po stisku „Nahrát“ zazní jeden takt odpočtu, pak hraj. Po dohrání stiskni „Hotovo“."),
     ),
+    news,
     resultBox,
-    scoreBox,
+    score.el,
     history,
+    progress,
   );
 
   let cleanup: (() => void) | null = null;
-  const scoreHandle = await plainScore(scoreBox, xml);
+  const scoreHandle = await plainScore(score, sheet);
 
   async function showResult(id: string) {
-    resultBox.replaceChildren(h("div", { class: "card" }, h("div", { class: "spinner" }), " Vyhodnocuji nahrávku…"));
+    resultBox.replaceChildren(h("div", { class: "card" }, h("div", { class: "spinner" }), a.pages ? " Ukládám nahrávku…" : " Vyhodnocuji nahrávku…"));
     const s = await waitForResult("student", token, id, (s) => {
       if (s.status === "queued" && s.queue_position) resultBox.querySelector(".card")!.lastChild!.textContent = ` Čekám ve frontě (${s.queue_position})…`;
     });
@@ -63,12 +69,19 @@ export async function studentPage(root: HTMLElement, token: string) {
       resultBox.replaceChildren(h("div", { class: "card error" }, s.error || "Analýza se nepovedla."));
       return;
     }
+    if (typeof sheet !== "string") {
+      const card = h("div", { class: "card" });
+      audioView(card, api.audioUrl("student", token, id));
+      resultBox.replaceChildren(card);
+      return;
+    }
     cleanup?.();
     scoreHandle.destroy();
-    scoreBox.remove();
+    score.close();
+    score.el.remove();
     const card = h("div", { class: "card" });
     resultBox.replaceChildren(card);
-    cleanup = await resultView(card, xml, s.result, api.audioUrl("student", token, id));
+    cleanup = await resultView(card, sheet, s.result, api.audioUrl("student", token, id));
     subs = subs.map((x) => (x.id === id ? { ...x, status: s.status, summary: s.summary, duration_s: s.duration_s } : x));
     renderHistory();
     card.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -93,6 +106,7 @@ export async function studentPage(root: HTMLElement, token: string) {
   }
 
   function renderHistory() {
+    progress.replaceChildren(progressCard(subs) ?? "");
     history.replaceChildren(
       subs.length
         ? h(
@@ -108,7 +122,7 @@ export async function studentPage(root: HTMLElement, token: string) {
                   "div",
                   {},
                   h("a", { href: "#", onclick: (e: Event) => (e.preventDefault(), void showResult(m.id)) }, formatDate(m.created_at)),
-                  h("div", { class: "small muted" }, [formatDuration(m.duration_s), m.summary].filter(Boolean).join(" · ")),
+                  h("div", { class: "small muted" }, [formatDuration(m.duration_s), a.pages ? null : m.summary].filter(Boolean).join(" · ")),
                 ),
                 starButton(m, renderHistory),
                 m.comment ? comment(m.comment) : null,
@@ -152,7 +166,8 @@ export async function studentPage(root: HTMLElement, token: string) {
       recBtn.disabled = true;
       forkBtn.disabled = true;
       rec.start(); // nahrává už během odpočtu, ať se neusekne začátek
-      await countIn(a.beats_per_measure || 4, a.tempo_bpm, (left) => (status.textContent = `${left}…`));
+      // u PDF appka nezná takt ani tempo, odpočet by jen mátl
+      if (!a.pages) await countIn(a.beats_per_measure || 4, a.tempo_bpm, (left) => (status.textContent = `${left}…`));
       state = "rec";
       recBtn.disabled = false;
       recBtn.textContent = "■ Hotovo";
@@ -177,6 +192,10 @@ export async function studentPage(root: HTMLElement, token: string) {
         await showResult(id);
         const fresh = await api.pupilTask(token); // započítané zahrání
         goalBox.replaceChildren((!fresh.ended_at && goalBar(fresh)) || "");
+        news.replaceChildren(newBadges(a.badges, fresh.badges) ?? "");
+        a.badges = fresh.badges;
+        subs = fresh.submissions;
+        renderHistory();
       } catch (e) {
         status.textContent = (e as Error).message;
       } finally {

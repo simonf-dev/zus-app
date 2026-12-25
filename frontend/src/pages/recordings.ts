@@ -45,6 +45,7 @@ export function recordingList(all: Recording[], show: { student?: boolean; title
 function verdict(s: Recording): [string, string] {
   if (s.status === "failed") return ["bad", "chyba"];
   if (s.status !== "done") return ["", "vyhodnocuje se"];
+  if (s.audio_only) return ["", "jen nahrávka"];
   if (s.mismatch) return ["", "nesedí noty"];
   if (s.measures_to_fix) return ["bad", `k opravě: ${s.measures_to_fix}`];
   if (s.measures_warn) return ["mid", `drobnosti: ${s.measures_warn}`];
@@ -55,7 +56,7 @@ function row(s: Recording, show: { student?: boolean; title?: boolean }, redraw:
   const [cls, text] = verdict(s);
   const when = formatDate(s.created_at);
   const title = [show.student && (s.student_name || "Bez jména"), show.title && s.title].filter(Boolean).join(" – ") || when;
-  const facts = [title !== when && when, s.duration_s != null && formatDuration(s.duration_s), s.status === "failed" ? s.error : s.summary].filter(Boolean).join(" · ");
+  const facts = [title !== when && when, s.duration_s != null && formatDuration(s.duration_s), s.status === "failed" ? s.error : s.audio_only ? null : s.summary].filter(Boolean).join(" · ");
   const seen = h("button", { type: "button", class: "text-button" }, s.teacher_seen ? "Viděno ✓" : "Označit jako viděné");
   seen.addEventListener("click", async () => {
     seen.disabled = true;

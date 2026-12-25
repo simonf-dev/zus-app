@@ -30,6 +30,19 @@ const MEASURE_FILL = {
   uncertain: "rgba(154,160,166,0.16)",
 };
 
+/** Značky u not: co přesně bylo špatně. */
+export const MARKS = {
+  high: ["↑", "vysoko"],
+  low: ["↓", "nízko"],
+  early: ["←", "brzy"],
+  late: ["→", "pozdě"],
+  wrong: ["✕", "jiný tón"],
+  missing: ["○", "chybí"],
+  graze: ["~", "cizí tón, sjezd nebo mezera"],
+  slide: ["~", ""],
+  gap: ["~", ""],
+};
+
 /** Noty jednoho taktu v pořadí, v jakém je počítá analýza (bez pomlk a ozdob, akord = 1). */
 function measureNotes(sourceMeasure) {
   const out = [];
@@ -60,7 +73,7 @@ function colorEntry(entry, color) {
  * @param {HTMLElement} container
  * @param {string} xml MusicXML
  * @param {object|null} result výsledek analýzy (JSON z backendu) nebo null
- * @param {{onMeasureClick?: (m: object) => void, zoom?: number}} opts
+ * @param {{onSelect?: (m: object, note: object|null) => void, onMeasureClick?: (m: object) => void, zoom?: number}} opts
  */
 export async function renderScore(OSMD, container, xml, result, opts = {}) {
   container.innerHTML = "";
@@ -86,6 +99,8 @@ export async function renderScore(OSMD, container, xml, result, opts = {}) {
   await osmd.load(xml);
 
   const measuresByIdx = new Map();
+  const entryOfNote = []; // [{n, entry}] pro ťuknutí a značky
+  const marksOf = new Map(); // "takt:nota" -> [{kind, severity}]
   if (result) {
     for (const m of result.measures) measuresByIdx.set(m.measure_idx, m);
     const src = osmd.Sheet.SourceMeasures;
@@ -100,13 +115,26 @@ export async function renderScore(OSMD, container, xml, result, opts = {}) {
       const targets = [[n.measure_idx, n.note_index], ...(n.tied || [])];
       for (const [mi, ni] of targets) {
         const e = entriesOf(mi)[ni];
-        if (e) colorEntry(e, color);
+        if (!e) continue;
+        colorEntry(e, color);
+        entryOfNote.push({ n, entry: e, first: mi === n.measure_idx && ni === n.note_index });
       }
     }
   }
 
+  if (result) {
+    for (const d of [...result.measures.flatMap((m) => m.details || []), ...(result.clean || [])]) {
+      if (d.note_index === null || !MARKS[d.kind]) continue;
+      const k = `${d.measure_idx}:${d.note_index}`;
+      marksOf.set(k, [...(marksOf.get(k) || []), d]);
+    }
+  }
+
   let active = null;
-  const zoomFor = () => opts.zoom ?? (container.clientWidth < 600 ? 0.62 : container.clientWidth < 900 ? 0.8 : 1.0);
+  let selected = null; // vybraná nota
+  let spots = []; // kde jsou noty na obrazovce
+  let userZoom = null;
+  const zoomFor = () => userZoom ?? opts.zoom ?? (container.clientWidth < 600 ? 0.62 : container.clientWidth < 900 ? 0.8 : 1.0);
 
   function draw() {
     osmd.zoom = zoomFor();
@@ -120,6 +148,14 @@ export async function renderScore(OSMD, container, xml, result, opts = {}) {
     const ox = sr.left - cr.left;
     const oy = sr.top - cr.top;
     const unit = 10 * osmd.zoom;
+    spots = [];
+    for (const { n, entry, first } of entryOfNote) {
+      const g = osmd.EngravingRules.GNote(entry.notes[0]);
+      const el = g && g.getSVGGElement && g.getSVGGElement();
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      spots.push({ n, first, x: r.left - cr.left + r.width / 2, top: r.top - cr.top, bottom: r.bottom - cr.top });
+    }
     const extrasBy = new Map();
     for (const n of result.notes) if (n.kind === "extra") extrasBy.set(n.measure_idx, (extrasBy.get(n.measure_idx) || 0) + 1);
 
@@ -147,13 +183,57 @@ export async function renderScore(OSMD, container, xml, result, opts = {}) {
         tag.style.cssText = `position:absolute;right:2px;top:0;font:600 ${Math.max(10, 1.2 * unit)}px system-ui;color:${STATUS_COLORS.extra};`;
         box.appendChild(tag);
       }
-      box.addEventListener("click", () => {
-        setActive(mi);
+      box.addEventListener("click", (e) => {
+        // z klávesnice (bez souřadnic) se vybere první nota s chybou, jinak první v taktu
+        const px = e.clientX - container.getBoundingClientRect().left;
+        const inMeasure = spots.filter((s) => s.x >= x - 2 && s.x <= x + w + 2 && s.bottom > y - 4 * unit && s.top < y + h + 4 * unit);
+        const near = e.detail ? inMeasure.sort((a, b) => Math.abs(a.x - px) - Math.abs(b.x - px))[0] : inMeasure.find((s) => s.n.status !== "ok") || inMeasure[0];
+        select(m, near ? near.n : null);
+        opts.onSelect && opts.onSelect(m, near ? near.n : null);
         opts.onMeasureClick && opts.onMeasureClick(m);
       });
       overlay.appendChild(box);
+      // značky pod osnovou, u hlubokých not pod notou
+      for (const s of spots) {
+        if (!s.first || s.n.measure_idx !== mi) continue;
+        const ds = marksOf.get(`${mi}:${s.n.note_index}`);
+        if (!ds) continue;
+        const size = Math.max(11, 1.5 * unit);
+        const top = Math.max(y + 5.6 * unit, s.bottom + 1);
+        const el = document.createElement("span");
+        el.className = "sv-mark";
+        el.setAttribute("aria-hidden", "true");
+        el.style.cssText = `position:absolute;left:${s.x - size}px;top:${top}px;width:${2 * size}px;text-align:center;font:700 ${size}px/1 system-ui;`;
+        for (const sym of new Set(ds.map((d) => MARKS[d.kind][0]))) {
+          const worst = ds.filter((d) => MARKS[d.kind][0] === sym).some((d) => d.severity === "error") ? "error" : ds.find((d) => MARKS[d.kind][0] === sym).severity;
+          const part = document.createElement("span");
+          part.textContent = sym;
+          part.style.color = worst === "info" ? "#5E5A53" : STATUS_COLORS[worst];
+          el.appendChild(part);
+        }
+        overlay.appendChild(el);
+      }
     });
+    ring();
     if (active !== null) setActive(active);
+  }
+
+  /** Kroužek kolem vybrané noty. */
+  function ring() {
+    overlay.querySelectorAll(".sv-ring").forEach((el) => el.remove());
+    for (const s of spots) {
+      if (s.n !== selected) continue;
+      const el = document.createElement("span");
+      el.className = "sv-ring";
+      el.style.cssText = `position:absolute;left:${s.x - 10}px;top:${s.top - 4}px;width:20px;height:${s.bottom - s.top + 8}px;border:2px solid #8B4A1C;border-radius:10px;`;
+      overlay.appendChild(el);
+    }
+  }
+
+  function select(m, n) {
+    selected = n;
+    setActive(m.measure_idx);
+    ring();
   }
 
   function setActive(mi) {
@@ -176,6 +256,12 @@ export async function renderScore(OSMD, container, xml, result, opts = {}) {
   return {
     osmd,
     setActive,
+    select,
+    setZoom(z) {
+      userZoom = z;
+      lastW = container.clientWidth;
+      draw();
+    },
     destroy() {
       window.removeEventListener("resize", onResize);
       container.innerHTML = "";

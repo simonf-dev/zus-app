@@ -13,6 +13,9 @@ backend/
     audio.py          dekódování (wav/webm/m4a přes ffmpeg), mono 16 kHz, normalizace, ořez ticha
     pitch.py          výška tónu: CREPE tiny (torchcrepe), nebo pYIN
     onsets.py         obálka nástupů (superflux + nové nasazení smyčcem)
+    explain.py        slovní popis chyb a čistota hry
+    badges.py         odznaky žáka
+    pdf.py            noty v PDF -> obrázky stránek
     align.py          zarovnání not s nahrávkou (DTW/DP s modelem délky, vynecháním a notami navíc)
     refine.py         přesná výška noty z harmonického hřebene
     evaluate.py       hodnocení not, rytmus po korekci tempa, souhrn po taktech
@@ -80,6 +83,13 @@ do hodiny: počítá se, kolikrát ho žák od poslední zapsané hodiny nahrál
 - `/zak/<token>` = úkol z pohledu žáka: cíl, vzkaz a ukázka, nahrání, výsledek, vlastní nahrávky; jednu může
   vybrat jako nejlepší.
 - `/ucet` = změna hesla, odhlášení.
+
+Noty: MusicXML se hodnotí. PDF (`zus/pdf.py`) se převede na obrázky stránek, žák se k němu jen nahraje
+a nahrávku si poslechne učitel.
+
+Popis chyb (`zus/explain.py`) říká u každé noty, co se stalo: jiný tón a jaký, výš/níž, brzy/pozdě a proč
+(mezera, předchozí nota moc dlouhá/krátká), vynechaná, navíc. „Čistota hry“ (krátký cizí tón, sjezd, mezera)
+se ukazuje zvlášť a do chyb se nepočítá. Odznaky žáka počítá `zus/badges.py`, získaný stupeň už nezmizí.
 
 Hesla jsou uložená jako scrypt, přihlášení drží cookie. Po 10 špatných pokusech z jedné adresy se
 přihlášení na 5 minut zablokuje.

@@ -1,8 +1,9 @@
 import { api } from "../api";
-import { action, copyText, formatDate, formatDuration, go, formatDay, goalBar, h, plural } from "../dom";
-import type { Login, Me, Overview, StudentDetail } from "../types";
+import { action, copyText, formatDate, formatDuration, go, formatDay, goalBar, h, plural, tempoText } from "../dom";
+import type { Login, Me, Overview, Piece, StudentDetail } from "../types";
 import { lessonsCard } from "./lesson";
 import { pieceFields, piecesCard } from "./piece";
+import { badgesCard } from "./progress";
 import { levelName, planFields, ratingData, ratingFields } from "./rating";
 import { recordingList, refreshWhilePending } from "./recordings";
 
@@ -89,6 +90,7 @@ export async function studentAdminPage(root: HTMLElement, id: string): Promise<v
     h("div", { class: "card" }, h("h2", {}, "Úkoly do příští hodiny"), ...(active.length ? active.map(assigned) : [h("p", { class: "muted" }, "Teď žádný úkol.")]), assignForm(d, reload), ended.length ? h("details", { class: "fold" }, h("summary", {}, `Ukončené úkoly (${ended.length})`), ...ended.map(assigned)) : null),
     lessonsCard(d.lessons, reload),
     h("div", { class: "card" }, h("h2", {}, "Nahrávky"), recordingList(subs, { title: true }, "Zatím žádná nahrávka.")),
+    badgesCard(d.badges),
     isNew ? "" : creds,
     h("div", { class: "row end" }, action("Smazat žáka", remove, `Smazat žáka ${s.name} i s jeho úkoly a nahrávkami (${subs.length})? Nejde to vrátit.`)),
   );
@@ -136,13 +138,13 @@ function credentials(s: StudentDetail["student"]) {
 }
 
 function assigned(a: StudentDetail["assignments"][number]) {
-  const meta = `${levelName(a.preset)} · tempo ${Math.round(a.tempo_bpm)} · ${a.n_submissions ? `naposledy ${formatDate(a.last_submission_at!)}` : "zatím nenahráno"}`;
+  const meta = `${a.pages ? "PDF, bez hodnocení" : levelName(a.preset)} · ${a.tempo_bpm ? `${tempoText(a.tempo_bpm)} · ` : ""}${a.n_submissions ? `naposledy ${formatDate(a.last_submission_at!)}` : "zatím nenahráno"}`;
   return h("div", { class: "item" }, h("div", {}, h("a", { href: `/ucitel/${encodeURIComponent(a.teacher_token)}`, "data-link": true }, a.title), h("div", { class: "small muted" }, meta), a.ended_at ? null : goalBar(a)));
 }
 
 /** Zadání úkolu tomuhle žákovi, rovnou na jeho stránce. Stačí vybrat skladbu, zbytek je předvyplněný. */
 function assignForm(d: StudentDetail, reload: () => Promise<void>) {
-  const option = (p: { id: string; title: string }) => h("option", { value: p.id }, p.title);
+  const option = (p: Piece) => h("option", { value: p.id }, p.pdf ? `${p.title} (PDF, bez hodnocení)` : p.title);
   const piece = h(
     "select",
     { name: "piece" },
@@ -151,10 +153,18 @@ function assignForm(d: StudentDetail, reload: () => Promise<void>) {
     h("option", { value: "" }, "+ Nahrát nové noty"),
   );
   const fresh = h("fieldset", { class: "sub", hidden: true, disabled: true }, pieceFields());
-  piece.addEventListener("change", () => (fresh.hidden = fresh.disabled = !!piece.value));
+  const rating = h("div", {}, ...ratingFields());
+  const isPdf = () => (piece.value ? !!d.pieces.mine.find((p) => p.id === piece.value)?.pdf : /\.pdf$/i.test(fresh.querySelector<HTMLInputElement>("[name=musicxml]")!.files?.[0]?.name ?? ""));
+  const sync = () => {
+    fresh.hidden = fresh.disabled = !!piece.value;
+    rating.hidden = isPdf(); // PDF se nehodnotí
+  };
+  piece.addEventListener("change", sync);
+  fresh.addEventListener("change", sync);
+  sync();
   const err = h("div", { class: "error", role: "alert" });
   const submit = h("button", { type: "submit", class: "primary" }, "Zadat úkol");
-  const form = h("form", {}, h("label", {}, "Skladba", piece), fresh, ...planFields(), ...ratingFields(), err, submit);
+  const form = h("form", {}, h("label", {}, "Skladba", piece), fresh, ...planFields(), rating, err, submit);
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     err.textContent = "";
