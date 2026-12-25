@@ -126,6 +126,18 @@ def _own_assignments() -> None:
                 _remove_audio(old[sid])
 
 
+def _drop_relaxed() -> None:
+    """Úroveň „Volná“ skončila: její úkoly se hodnotí jako Začátečník, vypnuté části a vlastní meze zůstávají."""
+    for a in db.assignments():
+        if a["preset"] != "relaxed":
+            continue
+        a["preset"] = "beginner"
+        db.update_assignment(a["id"], preset="beginner", thresholds=_current_thresholds({**a, "thresholds": {"custom": False, **a["thresholds"]}}))
+        for s in db.submissions(a["id"]):
+            if s["status"] == "done":
+                db.set_status(s["id"], "queued")
+
+
 def _migrate() -> None:
     """Jednorázové převody dat, číslo verze drží databáze."""
     if db.version() < 1:
@@ -134,6 +146,9 @@ def _migrate() -> None:
     if db.version() < 2:
         db.requeue_all()  # slovní popisy chyb a čistota hry
         db.set_version(2)
+    if db.version() < 3:
+        _drop_relaxed()
+        db.set_version(3)
 
 
 # ---------------------------------------------------------------------------

@@ -222,3 +222,4 @@ h3 + .fix { border-top: 0; }
 .field-note { display: block; margin-top: 6px; font-weight: 400; }
 .facts::first-letter { text-transform: uppercase; }
 .badge-grid + .fold { margin-top: 18px; }
+button[hidden] { display: none; }

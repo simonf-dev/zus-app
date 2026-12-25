@@ -146,10 +146,10 @@ def test_api_flow(tmp_path, monkeypatch):
         # stejná skladba, každý žák svoje nastavení
         assert assign(eva, piece="../x").status_code == 404 and assign(eva, piece=pid, tempo_bpm=1).status_code == 400
         tt = assign(eva, piece=pid, preset="advanced", goal=5, note=" Pomalu. ").json()["teacher_token"]
-        jan_tt = assign(jan, piece=pid, preset="relaxed", tempo_bpm=70).json()["teacher_token"]
+        jan_tt = assign(jan, piece=pid, preset="beginner", tempo_bpm=70).json()["teacher_token"]
         a, b = (c.get(f"/api/teacher/{t}").json() for t in (tt, jan_tt))
         assert (a["student"]["name"], a["title"], a["preset"], a["tempo_bpm"], a["beats_per_measure"]) == ("Eva", "Valčík", "advanced", 96, 3)
-        assert (b["student"]["name"], b["preset"], b["tempo_bpm"], b["goal"]) == ("Jan", "relaxed", 70, None)
+        assert (b["student"]["name"], b["preset"], b["tempo_bpm"], b["goal"]) == ("Jan", "beginner", 70, None)
 
         def as_user(creds):
             assert login(creds["username"], creds["password"]).status_code == 200
@@ -229,8 +229,8 @@ def test_api_flow(tmp_path, monkeypatch):
         # změna přísnosti přehodnotí nahrávky
         assert c.post(f"/api/teacher/{tt}/settings", data={"preset": "x"}).status_code == 400
         assert c.post(f"/api/teacher/{tt}/settings", data={"preset": "strict", "skip": ["pitch", "rhythm", "tempo", "clean"]}).status_code == 400
-        assert c.post(f"/api/teacher/{tt}/settings", data={"preset": "relaxed", "skip": ["rhythm"]}).json() == {"requeued": 1}
-        assert c.post(f"/api/teacher/{tt}/settings", data={"preset": "relaxed", "skip": ["rhythm"], "note": "Jen vzkaz"}).json() == {"requeued": 0}
+        assert c.post(f"/api/teacher/{tt}/settings", data={"preset": "beginner", "skip": ["rhythm"]}).json() == {"requeued": 1}
+        assert c.post(f"/api/teacher/{tt}/settings", data={"preset": "beginner", "skip": ["rhythm"], "note": "Jen vzkaz"}).json() == {"requeued": 0}
         assert c.get(f"/api/teacher/{jan_tt}").json()["thresholds"]["skip"] == []  # Jana se to netýká
         for _ in range(120):
             s = c.get(f"/api/teacher/{tt}/submissions/{sid}").json()
@@ -238,7 +238,7 @@ def test_api_flow(tmp_path, monkeypatch):
                 break
             time.sleep(0.5)
         th = s["result"]["thresholds"]
-        assert (th["cents_ok"], th["skip"]) == (40, ["rhythm"])
+        assert (th["cents_ok"], th["skip"]) == (30, ["rhythm"])
         assert {n["rhythm_status"] for n in s["result"]["notes"]} == {"na"}
 
         # hodina: úkol platí dál s novým cílem, počítá se od nuly; pak končí
@@ -345,6 +345,7 @@ def test_shared_assignments_are_split(tmp_path, monkeypatch):
         (adir / "submissions" / f"{n}.wav").write_text(n)
         db.create_submission(n, "a", str(adir / "submissions" / f"{n}.wav"), n)
         db.set_status(n, "failed")
+    db.update_assignment("a", preset="relaxed", thresholds={"cents_ok": 40, "skip": ["tempo"]})
     monkeypatch.setenv("ZUS_DATA_DIR", str(tmp_path))
     import zus.app as appmod
 
@@ -359,6 +360,8 @@ def test_shared_assignments_are_split(tmp_path, monkeypatch):
             assert sub["student_id"] == n and t["assignment_id"] in sub["audio_path"] and open(sub["audio_path"]).read() == n
             assert os.path.exists(d.assignment_by("id", t["assignment_id"])["musicxml_path"])
         assert [p["title"] for p in d.pieces()] == ["Moje"]
+        # zrušená úroveň Volná přešla na Začátečníka
+        assert all((a["preset"], a["thresholds"]["cents_ok"], a["thresholds"]["skip"]) == ("beginner", 30, ["tempo"]) for a in d.assignments())
     assert not (adir / "submissions" / "Jan.wav").exists()
 
 

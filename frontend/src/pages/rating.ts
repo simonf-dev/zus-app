@@ -2,7 +2,6 @@ import { h } from "../dom";
 import type { Assignment } from "../types";
 
 export const LEVELS: Record<string, { name: string; note: string }> = {
-  relaxed: { name: "Volná", note: "Hlásí hlavně špatné a vynechané tóny. Intonace v pořádku do ±40 centů, tempo do ±20 %." },
   beginner: { name: "Začátečník", note: "Přehlíží drobnosti. Intonace v pořádku do ±30 centů, tempo do ±10 %." },
   advanced: { name: "Pokročilý", note: "Intonace v pořádku do ±20 centů, tempo do ±10 %." },
   strict: { name: "Přísná", note: "Na soutěž nebo zkoušku. Intonace v pořádku do ±15 centů, tempo do ±5 %, hlásí každou drobnost." },

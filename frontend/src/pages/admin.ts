@@ -164,7 +164,12 @@ function assignForm(d: StudentDetail, reload: () => Promise<void>) {
   sync();
   const err = h("div", { class: "error", role: "alert" });
   const submit = h("button", { type: "submit", class: "primary" }, "Zadat úkol");
-  const form = h("form", {}, h("label", {}, "Skladba", piece), fresh, ...planFields(), rating, err, submit);
+  const cancel = h("button", { type: "button" }, "Zrušit");
+  cancel.addEventListener("click", () => {
+    history.replaceState(null, "", location.pathname);
+    void reload();
+  });
+  const form = h("form", {}, h("label", {}, "Skladba", piece), fresh, ...planFields(), rating, err, h("div", { class: "row" }, submit, cancel));
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     err.textContent = "";

@@ -22,7 +22,6 @@ from .score import Score
 #   warn_min      = kolik drobností v taktu je potřeba, aby byl oranžový celý takt
 #   after_hold    = nejhorší hodnocení nástupu po držené notě nebo pauze (dech, frázování); None = bez úlevy
 PRESETS: dict[str, dict] = {
-    "relaxed": {"cents_ok": 40, "cents_err": 65, "rhythm_ok_beat": 0.30, "rhythm_err_beat": 0.50, "tempo_warn": 0.35, "tempo_ok": 0.20, "warn_min": 3, "after_hold": "ok"},
     "beginner": {"cents_ok": 30, "cents_err": 45, "rhythm_ok_beat": 0.25, "rhythm_err_beat": 0.35, "tempo_warn": 0.25, "tempo_ok": 0.10, "warn_min": 2, "after_hold": "warn"},
     "advanced": {"cents_ok": 20, "cents_err": 35, "rhythm_ok_beat": 0.18, "rhythm_err_beat": 0.33, "tempo_warn": 0.20, "tempo_ok": 0.10, "warn_min": 2, "after_hold": None},
     "strict": {"cents_ok": 15, "cents_err": 30, "rhythm_ok_beat": 0.12, "rhythm_err_beat": 0.25, "tempo_warn": 0.15, "tempo_ok": 0.05, "warn_min": 1, "after_hold": None},

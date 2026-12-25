@@ -22,6 +22,7 @@ export async function studentPage(root: HTMLElement, token: string) {
   const levelBar = h("div", { class: "level" }, h("i"));
   const recBtn = h("button", { type: "button", class: "primary big" }, "● Nahrát");
   const forkBtn = h("button", { type: "button" }, "Ladička A");
+  const cancelBtn = h("button", { type: "button", hidden: true }, "Zrušit");
   const resultBox = h("div", { class: "result" });
   const history = h("div", { class: "history" });
 
@@ -45,7 +46,7 @@ export async function studentPage(root: HTMLElement, token: string) {
     h(
       "div",
       { class: "card controls" },
-      h("div", { class: "row center" }, forkBtn, recBtn),
+      h("div", { class: "row center" }, forkBtn, cancelBtn, recBtn),
       levelBar,
       status,
       h("div", { class: "small muted" }, a.pages ? "Nejdřív se nalaď. Stiskni „Nahrát“ a hraj, po dohrání stiskni „Hotovo“." : "Nejdřív se nalaď. Po stisku „Nahrát“ zazní jeden takt odpočtu, pak hraj. Po dohrání stiskni „Hotovo“."),
@@ -145,11 +146,34 @@ export async function studentPage(root: HTMLElement, token: string) {
   let state: "idle" | "count" | "rec" | "upload" = "idle";
   let meterTimer = 0;
   let clockTimer = 0;
+  let abort = new AbortController();
 
   function meter() {
     (levelBar.firstChild as HTMLElement).style.width = `${Math.round(rec.level() * 100)}%`;
     meterTimer = requestAnimationFrame(meter);
   }
+
+  function release() {
+    clearInterval(clockTimer);
+    cancelAnimationFrame(meterTimer);
+    (levelBar.firstChild as HTMLElement).style.width = "0";
+    recBtn.classList.remove("recording");
+    cancelBtn.hidden = true;
+    forkBtn.hidden = false;
+  }
+
+  // zahodí rozehranou nahrávku, nic se neodešle ani nezapočítá
+  cancelBtn.addEventListener("click", async () => {
+    if (state !== "count" && state !== "rec") return;
+    state = "idle";
+    abort.abort();
+    release();
+    await rec.stop();
+    rec.close();
+    status.textContent = "Nahrávka je zahozená.";
+    recBtn.disabled = false;
+    recBtn.textContent = "● Nahrát";
+  });
 
   recBtn.addEventListener("click", async () => {
     if (state === "idle") {
@@ -164,10 +188,12 @@ export async function studentPage(root: HTMLElement, token: string) {
       meter();
       state = "count";
       recBtn.disabled = true;
-      forkBtn.disabled = true;
+      forkBtn.hidden = true;
+      cancelBtn.hidden = false;
+      abort = new AbortController();
       rec.start(); // nahrává už během odpočtu, ať se neusekne začátek
       // u PDF appka nezná takt ani tempo, odpočet by jen mátl
-      if (!a.pages) await countIn(a.beats_per_measure || 4, a.tempo_bpm, (left) => (status.textContent = `${left}…`));
+      if (!a.pages && !(await countIn(a.beats_per_measure || 4, a.tempo_bpm, (left) => (status.textContent = `${left}…`), abort.signal))) return;
       state = "rec";
       recBtn.disabled = false;
       recBtn.textContent = "■ Hotovo";
@@ -177,9 +203,7 @@ export async function studentPage(root: HTMLElement, token: string) {
       clockTimer = window.setInterval(() => (status.textContent = `Nahrávám ${formatDuration((Date.now() - t0) / 1000)}`), 500);
     } else if (state === "rec") {
       state = "upload";
-      clearInterval(clockTimer);
-      cancelAnimationFrame(meterTimer);
-      recBtn.classList.remove("recording");
+      release();
       recBtn.disabled = true;
       const blob = await rec.stop();
       rec.close();
@@ -201,7 +225,6 @@ export async function studentPage(root: HTMLElement, token: string) {
       } finally {
         state = "idle";
         recBtn.disabled = false;
-        forkBtn.disabled = false;
         recBtn.textContent = "● Nahrát znovu";
       }
     }

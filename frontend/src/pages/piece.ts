@@ -15,7 +15,13 @@ export function pieceFields() {
 export function piecesCard(p: Pieces) {
   const err = h("div", { class: "error", role: "alert" });
   const submit = h("button", { type: "submit", class: "primary" }, "Uložit skladbu");
-  const form = h("form", {}, pieceFields(), err, submit);
+  const cancel = h("button", { type: "button" }, "Zrušit");
+  cancel.addEventListener("click", () => {
+    form.reset();
+    err.textContent = "";
+    form.closest("details")!.open = false;
+  });
+  const form = h("form", {}, pieceFields(), err, h("div", { class: "row" }, submit, cancel));
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     err.textContent = "";

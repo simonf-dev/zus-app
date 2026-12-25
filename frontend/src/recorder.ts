@@ -41,7 +41,7 @@ export class TuningFork {
   }
 }
 
-function click(at: number, accent: boolean) {
+function click(out: AudioNode, at: number, accent: boolean) {
   const c = audioCtx();
   const o = c.createOscillator();
   const g = c.createGain();
@@ -49,21 +49,28 @@ function click(at: number, accent: boolean) {
   g.gain.setValueAtTime(0.0001, at);
   g.gain.exponentialRampToValueAtTime(0.5, at + 0.002);
   g.gain.exponentialRampToValueAtTime(0.0001, at + 0.05);
-  o.connect(g).connect(c.destination);
+  o.connect(g).connect(out);
   o.start(at);
   o.stop(at + 0.06);
 }
 
-/** Odpočet jednoho taktu v tempu úkolu. Volá onBeat(zbývá) na každou dobu. */
-export function countIn(beats: number, bpm: number, onBeat: (left: number) => void): Promise<void> {
+/** Odpočet jednoho taktu v tempu úkolu. Volá onBeat(zbývá) na každou dobu. Zrušený vrátí false. */
+export function countIn(beats: number, bpm: number, onBeat: (left: number) => void, signal: AbortSignal): Promise<boolean> {
   const c = audioCtx();
   const spb = 60 / bpm;
   const t0 = c.currentTime + 0.15;
   const n = Math.max(2, Math.min(8, Math.round(beats)));
-  for (let i = 0; i < n; i++) click(t0 + i * spb, i === 0);
+  const out = c.createGain();
+  out.connect(c.destination);
+  for (let i = 0; i < n; i++) click(out, t0 + i * spb, i === 0);
   return new Promise((resolve) => {
-    for (let i = 0; i < n; i++) setTimeout(() => onBeat(n - i), (0.15 + i * spb) * 1000);
-    setTimeout(resolve, (0.15 + n * spb) * 1000);
+    const timers = Array.from({ length: n }, (_, i) => setTimeout(() => onBeat(n - i), (0.15 + i * spb) * 1000));
+    timers.push(setTimeout(() => resolve(true), (0.15 + n * spb) * 1000));
+    signal.addEventListener("abort", () => {
+      timers.forEach(clearTimeout);
+      out.disconnect(); // naplánovaná klepnutí už nezazní
+      resolve(false);
+    });
   });
 }
 

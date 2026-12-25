@@ -20,7 +20,7 @@ export async function lessonPage(root: HTMLElement, studentId: string): Promise<
     h("div", { class: "card" }, h("h2", {}, "Poznámky"), f.el),
     h("p", { class: "muted small" }, "Po uložení se zahrání začnou počítat od nuly. Nový úkol přidáte hned v dalším kroku."),
     err,
-    submit,
+    h("div", { class: "row" }, submit, h("a", { href: `/admin/zak/${studentId}`, "data-link": true, class: "button" }, "Zrušit")),
   );
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
