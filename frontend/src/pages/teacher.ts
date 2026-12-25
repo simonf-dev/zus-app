@@ -60,7 +60,7 @@ export async function recordingPage(root: HTMLElement, token: string, id: string
     commentForm(token, id, s.comment ?? ""),
   );
   if (s.status === "done" && (s.result?.audio_only || typeof sheet !== "string")) {
-    const frame = scoreFrame();
+    const frame = scoreFrame({ title: a.title });
     const listen = h("div");
     audioView(listen, api.audioUrl("teacher", token, id));
     body.append(listen, frame.el);
@@ -69,7 +69,7 @@ export async function recordingPage(root: HTMLElement, token: string, id: string
     const i = a.submissions.findIndex((x) => x.id === id);
     const prev = i < 0 ? undefined : a.submissions.slice(i + 1).find((x) => x.status === "done" && !x.mismatch);
     const old = prev && (await api.submission("teacher", token, prev.id).catch(() => null));
-    await resultView(body, sheet as string, s.result, api.audioUrl("teacher", token, id), old?.result ? { label: formatDate(old.created_at), result: old.result } : null);
+    await resultView(body, sheet as string, s.result, api.audioUrl("teacher", token, id), old?.result ? { label: formatDate(old.created_at), result: old.result } : null, { title: a.title });
   }
   else body.append(h("p", {}, s.status === "failed" ? s.error || "Analýza selhala." : "Nahrávka se ještě vyhodnocuje. Obnovte stránku za chvíli."));
 }

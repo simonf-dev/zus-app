@@ -151,7 +151,10 @@ def explain(score, track: PitchTrack, evs, extras, out: dict, applied: float, be
 
     clean: list[dict] = []
     if "clean" not in skip:
-        _between_notes(notes, names, track, evs, extras, applied, beat_s, lambda *a: add(clean, *a, note=True))
+        _between_notes(notes, names, track, evs, extras, applied, beat_s, lambda *a, **k: add(clean, *a, **k))
+        # jiný tón nebo tón navíc už je nahlášený: jeho kousek přes hranici noty není další chyba
+        named = [d for ds in details.values() for d in ds if d["kind"] in ("wrong", "extra", "missing")]
+        clean = [d for d in clean if d["kind"] != "graze" or not any(abs(d["measure_idx"] - x["measure_idx"]) <= 1 and (x["played"] == d["played"] or x["kind"] == "missing") and d["start_ms"] < x["end_ms"] and x["start_ms"] < d["end_ms"] for x in named)]
         clean.sort(key=lambda d: d["start_ms"])
     out["clean"] = clean
 
@@ -256,5 +259,5 @@ def _between_notes(notes, names, track: PitchTrack, evs, extras, applied: float,
                 continue
             where = "na začátku" if u <= 0.25 * (e - s) else "na konci" if v >= 0.75 * (e - s) else "během"
             name = played_name(float(np.median(seg[u:v])) - applied / 100.0)
-            add(i, "graze", f"{where} {names[i]} krátce zaznělo {name}.", "info", (s + u) * HOP_S, (s + v) * HOP_S)
+            add(i, "graze", f"{where} {names[i]} krátce zaznělo {name}.", "info", (s + u) * HOP_S, (s + v) * HOP_S, played=name)
             break

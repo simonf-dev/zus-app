@@ -54,8 +54,8 @@ function click(out: AudioNode, at: number, accent: boolean) {
   o.stop(at + 0.06);
 }
 
-/** Odpočet jednoho taktu v tempu úkolu. Volá onBeat(zbývá) na každou dobu. Zrušený vrátí false. */
-export function countIn(beats: number, bpm: number, onBeat: (left: number) => void, signal: AbortSignal): Promise<boolean> {
+/** Odpočet jednoho taktu v tempu úkolu. Volá onBeat(zbývá) na každou dobu. Vrátí čas další doby, zrušený null. */
+export function countIn(beats: number, bpm: number, onBeat: (left: number) => void, signal: AbortSignal): Promise<number | null> {
   const c = audioCtx();
   const spb = 60 / bpm;
   const t0 = c.currentTime + 0.15;
@@ -65,13 +65,56 @@ export function countIn(beats: number, bpm: number, onBeat: (left: number) => vo
   for (let i = 0; i < n; i++) click(out, t0 + i * spb, i === 0);
   return new Promise((resolve) => {
     const timers = Array.from({ length: n }, (_, i) => setTimeout(() => onBeat(n - i), (0.15 + i * spb) * 1000));
-    timers.push(setTimeout(() => resolve(true), (0.15 + n * spb) * 1000));
+    timers.push(setTimeout(() => resolve(t0 + n * spb), (0.15 + n * spb) * 1000));
     signal.addEventListener("abort", () => {
       timers.forEach(clearTimeout);
       out.disconnect(); // naplánovaná klepnutí už nezazní
-      resolve(false);
+      resolve(null);
     });
   });
+}
+
+/** Metronom: přízvuk na první době, klepání se plánuje dopředu, takže neujíždí. */
+export class Metronome {
+  private timer = 0;
+  private out: GainNode | null = null;
+  get playing() {
+    return this.timer !== 0;
+  }
+  /** `from` = čas první doby (naváže na odpočet), `volume` 0..1 */
+  start(bpm: number, beats: number, onBeat: (first: boolean) => void, from?: number, volume = 1) {
+    this.stop();
+    const c = audioCtx();
+    const out = c.createGain();
+    out.gain.value = volume;
+    out.connect(c.destination);
+    this.out = out;
+    const n = Math.max(1, Math.round(beats));
+    let next = from ?? c.currentTime + 0.1;
+    let i = 0;
+    const plan = () => {
+      // karta na pozadí časovač brzdí: zmeškané doby přeskočit, ne dohánět
+      while (next < c.currentTime - 0.05) {
+        next += 60 / bpm;
+        i++;
+      }
+      while (next < c.currentTime + 0.2) {
+        const first = i % n === 0;
+        click(out, next, first);
+        setTimeout(() => this.out === out && onBeat(first), Math.max(0, (next - c.currentTime) * 1000));
+        next += 60 / bpm;
+        i++;
+      }
+    };
+    plan();
+    this.timer = window.setInterval(plan, 50);
+  }
+  stop() {
+    clearInterval(this.timer);
+    this.timer = 0;
+    this.out?.disconnect();
+    this.out = null;
+  }
 }
 
 function pickMime(): string {

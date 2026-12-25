@@ -152,6 +152,9 @@ def _migrate() -> None:
     if db.version() < 4:
         db.requeue_all()  # značka se jménem zahraného tónu
         db.set_version(4)
+    if db.version() < 5:
+        db.requeue_all()  # jedno zaváhání = jedna chyba, ticho místo noty = vynechaná
+        db.set_version(5)
 
 
 # ---------------------------------------------------------------------------

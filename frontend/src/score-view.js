@@ -71,6 +71,10 @@ export function markSvg(kind, severity, size = 20, played = "") {
   return `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 20 20">${shape} fill="${hollow ? "#fff" : color}" stroke="${color}" stroke-width="1.600"${kind === "missing" ? ' stroke-dasharray="3.500 2.500"' : ""}/><path d="${GLYPHS[kind]}" fill="none" stroke="${hollow ? color : "#fff"}" stroke-width="2.200" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
 
+const MIN_FIT = 0.4; // menší noty by nešly přečíst
+const MAX_FIT = 2.2;
+const fitCache = new Map();
+
 /** Noty jednoho taktu v pořadí, v jakém je počítá analýza (bez pomlk a ozdob, akord = 1). */
 function measureNotes(sourceMeasure) {
   const out = [];
@@ -174,11 +178,50 @@ export async function renderScore(OSMD, container, xml, result, opts = {}) {
   let selected = null; // vybraná nota
   let spots = []; // kde jsou noty na obrazovce
   let userZoom = null;
+  let compactMode = false; // přes celou obrazovku: bez názvu a s úzkými okraji
   const zoomFor = () => userZoom ?? opts.zoom ?? (container.clientWidth < 600 ? 0.75 : container.clientWidth < 900 ? 0.8 : 1.0);
 
-  function draw() {
-    osmd.zoom = zoomFor();
+  // „všechno na obrazovku“: funkce, která vrací volnou výšku v px, nebo null
+  let room = null;
+  const rules = osmd.EngravingRules;
+  const roomy = { RenderTitle: rules.RenderTitle, PageTopMargin: rules.PageTopMargin, PageBottomMargin: rules.PageBottomMargin, PageLeftMargin: rules.PageLeftMargin, PageRightMargin: rules.PageRightMargin };
+  const compact = { RenderTitle: false, PageTopMargin: 3, PageBottomMargin: 4, PageLeftMargin: 2, PageRightMargin: 2 };
+
+  const heightAt = (z) => {
+    osmd.zoom = z;
     osmd.render();
+    return host.offsetHeight;
+  };
+
+  /** Největší noty, které se vejdou do volné výšky celé (nejmíň MIN_FIT, pak se posouvá). */
+  function fit() {
+    const avail = room();
+    const key = `${xml.length}:${container.clientWidth}:${avail}`;
+    if (fitCache.has(key)) return heightAt(fitCache.get(key));
+    let lo = 0;
+    let hi = Infinity;
+    let z = Math.min(MAX_FIT, Math.max(MIN_FIT, osmd.zoom || 1));
+    for (let i = 0; i < 7; i++) {
+      const height = heightAt(z);
+      if (height <= avail) lo = Math.max(lo, z);
+      else hi = Math.min(hi, z);
+      if ((lo === z && (height > 0.93 * avail || z >= MAX_FIT)) || (height > avail && z <= MIN_FIT)) break;
+      // plocha not roste s druhou mocninou zvětšení; pak už jen půlení
+      let next = z * Math.sqrt(avail / height) * 0.985;
+      if (next <= lo || next >= hi) next = (lo + Math.min(hi, MAX_FIT)) / 2;
+      next = Math.min(MAX_FIT, Math.max(MIN_FIT, next));
+      if (Math.abs(next - z) < 0.01) break;
+      z = next;
+    }
+    const best = lo || MIN_FIT;
+    if (osmd.zoom !== best) heightAt(best);
+    fitCache.set(key, best);
+  }
+
+  function draw() {
+    Object.assign(rules, compactMode ? compact : roomy);
+    if (room) fit();
+    else heightAt(zoomFor());
     overlay.innerHTML = "";
     if (!result) return;
     const svg = host.querySelector("svg");
@@ -299,7 +342,7 @@ export async function renderScore(OSMD, container, xml, result, opts = {}) {
   let t = null;
   let lastW = container.clientWidth;
   const onResize = () => {
-    if (Math.abs(container.clientWidth - lastW) < 8) return;
+    if (compactMode || Math.abs(container.clientWidth - lastW) < 8) return; // celou obrazovku hlídá ten, kdo ji otevřel
     lastW = container.clientWidth;
     clearTimeout(t);
     t = setTimeout(draw, 200);
@@ -309,10 +352,26 @@ export async function renderScore(OSMD, container, xml, result, opts = {}) {
     osmd,
     setActive,
     select,
+    /** Zvětšení, null = podle šířky. */
     setZoom(z) {
       userZoom = z;
+      room = null;
       lastW = container.clientWidth;
       draw();
+    },
+    /** Celé noty do volné výšky. */
+    fit(getHeight) {
+      room = getHeight;
+      draw();
+    },
+    zoom: () => osmd.zoom,
+    setCompact(on) {
+      compactMode = on;
+    },
+    /** Kde na výšku začíná takt (px od začátku not). */
+    measureTop(i) {
+      const gm = osmd.GraphicSheet.MeasureList[Math.min(i, osmd.GraphicSheet.MeasureList.length - 1)]?.[0];
+      return gm ? gm.PositionAndShape.AbsolutePosition.y * 10 * osmd.zoom : 0;
     },
     destroy() {
       window.removeEventListener("resize", onResize);

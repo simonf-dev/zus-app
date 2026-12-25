@@ -4,38 +4,196 @@ import { h } from "./dom";
 import { MARKS, markSvg, renderScore, segmentPlayer, STATUS_COLORS, type ScoreHandle } from "./score-view.js";
 import type { AnalysisResult, Detail, MeasureResult, NoteResult } from "./types";
 
-const ZOOMS = [0.8, 1, 1.25, 1.5];
+type SheetHandle = Pick<ScoreHandle, "setZoom" | "fit" | "zoom" | "setCompact" | "destroy"> & Partial<Pick<ScoreHandle, "measureTop">>;
+
+export interface FrameOptions {
+  /** zůstává vidět pod notami i přes celou obrazovku */
+  extra?: HTMLElement;
+  title?: string;
+  /** nechat dole místo pro ovládání nahrávání */
+  dock?: boolean;
+  full?: boolean;
+  /** uživatel otevřel nebo zavřel celou obrazovku */
+  onFull?: (on: boolean) => void;
+}
 
 export interface ScoreFrame {
   el: HTMLElement;
   box: HTMLElement;
-  handle: Pick<ScoreHandle, "setZoom" | "destroy"> | null;
-  close(): void;
+  attach(handle: SheetHandle): void;
+  setFull(on: boolean): void;
+  /** posune noty k taktu, který se má zrovna hrát */
+  follow(measureIdx: number): void;
+  destroy(): void;
 }
 
-/** Rámeček s notami, který jde roztáhnout přes celou obrazovku. `extra` zůstává vidět dole i tam. */
-export function scoreFrame(extra?: HTMLElement, dock = false): ScoreFrame {
-  const box = h("div", { class: "score" });
-  let level = 1;
+const [MIN_ZOOM, MAX_ZOOM] = [0.3, 3.5];
+
+/**
+ * Rámeček s notami. Přes celou obrazovku se noty samy zmenší nebo zvětší, aby byly vidět všechny;
+ * přibližuje se dvěma prsty, na touchpadu i tlačítky.
+ */
+export function scoreFrame(o: FrameOptions = {}): ScoreFrame {
+  const box = h("div", { class: "sheet" });
+  const scroller = h("div", { class: "score" }, box);
+  let handle: SheetHandle | null = null;
   let full = false;
-  const button = (label: string, text: string, run: () => void) => h("button", { type: "button", class: "small", "aria-label": label, onclick: run }, text);
-  const set = (on: boolean) => {
+  let userZoom: number | null = null; // null = samo (v rámečku podle šířky, na celé obrazovce všechny noty)
+  let touched = 0; // kdy uživatel naposledy posouval sám
+
+  const apply = () => {
+    if (!handle) return;
+    handle.setCompact(full);
+    if (full && userZoom === null) handle.fit(() => scroller.clientHeight - 2);
+    else handle.setZoom(userZoom);
+  };
+  const zoomTo = (z: number | null, y = scroller.clientHeight / 2) => {
+    const at = (scroller.scrollTop + y) / Math.max(1, scroller.scrollHeight);
+    userZoom = z === null ? null : Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, z));
+    apply();
+    scroller.scrollTop = at * scroller.scrollHeight - y;
+  };
+  const setFull = (on: boolean) => {
+    if (on === full) return;
     full = on;
+    userZoom = null;
     el.classList.toggle("full", on);
     document.body.classList.toggle("score-full", on);
-    document.body.classList.toggle("score-dock", on && dock);
-    frame.handle?.setZoom(on ? ZOOMS[level] : null);
+    document.body.classList.toggle("score-dock", on && !!o.dock);
+    apply();
   };
-  const zoom = (d: number) => {
-    level = Math.max(0, Math.min(ZOOMS.length - 1, level + d));
-    frame.handle?.setZoom(ZOOMS[level]);
+  const byUser = (on: boolean) => {
+    setFull(on);
+    o.onFull?.(on);
   };
-  const open = h("button", { type: "button", class: "small open", onclick: () => set(true) }, "Zvětšit noty");
-  const bar = h("div", { class: "score-bar" }, open, button("Menší noty", "−", () => zoom(-1)), button("Větší noty", "+", () => zoom(1)), button("Zavřít velké noty", "Zavřít", () => set(false)));
-  const el = h("div", { class: "score-frame" }, bar, box, extra);
-  el.addEventListener("keydown", (e) => e.key === "Escape" && full && set(false));
-  const frame: ScoreFrame = { el, box, handle: null, close: () => full && set(false) };
+  const button = (label: string, text: string, run: () => void, cls = "") => h("button", { type: "button", class: `small ${cls}`, "aria-label": label, title: label, onclick: run }, text);
+  const bar = h(
+    "div",
+    { class: "score-bar" },
+    h("span", { class: "score-title" }, o.title),
+    button("Noty přes celou obrazovku", "Celá obrazovka", () => byUser(true), "open"),
+    button("Menší noty", "−", () => handle && zoomTo(handle.zoom() / 1.2)),
+    button("Větší noty", "+", () => handle && zoomTo(handle.zoom() * 1.2)),
+    button("Ukázat všechny noty najednou", "Vše", () => zoomTo(null)),
+    button("Zavřít celou obrazovku", "Zavřít", () => byUser(false)),
+  );
+  const el = h("div", { class: "score-frame" }, bar, scroller, o.extra);
+
+  // --- přibližování dvěma prsty a touchpadem: hned se jen roztáhne obrázek, po dokončení se noty překreslí
+  let live = 1;
+  let timer = 0;
+  const pinch = (factor: number, x: number, y: number) => {
+    if (!handle) return;
+    const z = handle.zoom();
+    live = Math.max(MIN_ZOOM / z, Math.min(MAX_ZOOM / z, live * factor));
+    const r = scroller.getBoundingClientRect();
+    if (!box.style.transform) box.style.transformOrigin = `${x - r.left + scroller.scrollLeft}px ${y - r.top + scroller.scrollTop}px`;
+    box.style.transform = `scale(${live})`;
+    clearTimeout(timer);
+    timer = window.setTimeout(() => {
+      const next = z * live;
+      live = 1;
+      box.style.transform = "";
+      zoomTo(next, y - r.top);
+    }, 160);
+  };
+  scroller.addEventListener(
+    "wheel",
+    (e) => {
+      touched = Date.now();
+      if (!e.ctrlKey) return; // gesto na touchpadu chodí jako kolečko s Ctrl
+      e.preventDefault();
+      pinch(Math.exp(-Math.max(-20, Math.min(20, e.deltaY)) * 0.01), e.clientX, e.clientY);
+    },
+    { passive: false },
+  );
+  let spread = 0;
+  const distance = (t: TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  scroller.addEventListener("touchstart", (e) => e.touches.length === 2 && (spread = distance(e.touches)), { passive: true });
+  scroller.addEventListener(
+    "touchmove",
+    (e) => {
+      touched = Date.now();
+      if (e.touches.length !== 2 || !spread) return;
+      e.preventDefault();
+      const d = distance(e.touches);
+      pinch(d / spread, (e.touches[0].clientX + e.touches[1].clientX) / 2, (e.touches[0].clientY + e.touches[1].clientY) / 2);
+      spread = d;
+    },
+    { passive: false },
+  );
+  scroller.addEventListener("touchend", () => (spread = 0));
+
+  // otočení mobilu, změna okna nebo výšky ovládání
+  let size = "";
+  let resize = 0;
+  const watch = new ResizeObserver(() => {
+    const now = `${scroller.clientWidth}x${scroller.clientHeight}`;
+    if (!full || now === size) return;
+    size = now;
+    clearTimeout(resize);
+    resize = window.setTimeout(() => full && apply(), 120);
+  });
+  watch.observe(scroller);
+  const onEscape = (e: KeyboardEvent) => e.key === "Escape" && full && byUser(false);
+  document.addEventListener("keydown", onEscape);
+
+  const frame: ScoreFrame = {
+    el,
+    box,
+    attach(next) {
+      handle = next;
+      if (full) apply();
+    },
+    setFull,
+    follow(i) {
+      if (!handle?.measureTop || scroller.scrollHeight <= scroller.clientHeight + 4 || Date.now() - touched < 8000) return;
+      const y = handle.measureTop(i);
+      if (y > scroller.scrollTop + 0.6 * scroller.clientHeight || y < scroller.scrollTop) scroller.scrollTo({ top: y - 0.15 * scroller.clientHeight, behavior: "smooth" });
+    },
+    destroy() {
+      watch.disconnect();
+      document.removeEventListener("keydown", onEscape);
+      clearTimeout(timer);
+      clearTimeout(resize);
+      if (full) document.body.classList.remove("score-full", "score-dock");
+      handle?.destroy();
+      handle = null;
+    },
+  };
+  if (o.full) setFull(true);
   return frame;
+}
+
+/** Stránky PDF: přes celou obrazovku vedle sebe tak, aby byly vidět všechny a co největší. */
+function pagesHandle(box: HTMLElement, urls: string[]): SheetHandle {
+  let width = 1; // podíl šířky
+  let room: (() => number) | null = null;
+  const imgs = urls.map((src, i) => h("img", { src, alt: `Noty, strana ${i + 1}`, class: "page", onload: () => layout() }));
+  const layout = () => {
+    if (room && imgs[0].naturalWidth) {
+      const [W, H] = [box.clientWidth, room()];
+      const ratio = Math.max(...imgs.map((x) => (x.naturalHeight || 1) / (x.naturalWidth || 1)));
+      width = Math.max(...imgs.map((_, k) => Math.min(1 / (k + 1), H / Math.ceil(imgs.length / (k + 1)) / ratio / W)));
+    }
+    for (const img of imgs) img.style.width = `${width * 100}%`;
+  };
+  box.classList.add("pages");
+  box.replaceChildren(...imgs);
+  return {
+    setZoom(z) {
+      room = null;
+      width = z ?? 1;
+      layout();
+    },
+    fit(getHeight) {
+      room = getHeight;
+      layout();
+    },
+    zoom: () => width,
+    setCompact() {},
+    destroy: () => box.replaceChildren(),
+  };
 }
 
 const INFO = ["graze", "slide", "gap"];
@@ -70,17 +228,18 @@ const ADVICE: Record<string, string> = { high: "dej ji níž", low: "dej ji vý�
 const advice = (d: Detail) => `${d.text.replace(/\.$/, "")} → ${ADVICE[d.kind] ?? "pozor"}`;
 
 /** Noty na další hraní se značkami z vybrané nahrávky. */
-export async function practiceScore(frame: ScoreFrame, xml: string, result: AnalysisResult) {
+export async function practiceScore(frame: ScoreFrame, xml: string, result: AnalysisResult, label: string) {
   const all = [...result.measures.flatMap((m) => m.details || []), ...(result.clean || [])];
   const lines = (n: NoteResult) => all.filter((d) => keyOf(d) === keyOf(n)).map(advice);
   const pick = frame.el.querySelector<HTMLElement>(".pick");
-  const hint = all.length ? "Barevně je jen to, co minule nesedělo. Ťukni na notu a uvidíš radu." : "Minule bylo všechno v pořádku.";
+  const hint = all.length ? `Značky z nahrávky ${label}. Ťukni na notu a uvidíš radu.` : `V nahrávce ${label} bylo všechno v pořádku.`;
   if (pick) pick.textContent = hint;
-  frame.handle = await renderScore(OpenSheetMusicDisplay, frame.box, xml, result, {
+  const handle = await renderScore(OpenSheetMusicDisplay, frame.box, xml, result, {
     practice: true,
     describe: lines,
     onSelect: (_m, n) => pick && (pick.textContent = (n && lines(n).join(" ")) || hint),
   });
+  frame.attach(handle);
   return { kinds: new Set(all.map((d) => d.kind)), count: new Set(mistakes(result).map(keyOf)).size };
 }
 
@@ -107,16 +266,11 @@ function legend(kinds: Set<string>): HTMLElement {
 
 /** Jen noty bez výsledku (před nahráním). */
 export async function plainScore(frame: ScoreFrame, sheet: Sheet) {
-  if (typeof sheet !== "string") {
-    const imgs = sheet.map((src, i) => h("img", { src, alt: `Noty, strana ${i + 1}`, class: "page" }));
-    frame.box.replaceChildren(...imgs);
-    return (frame.handle = { setZoom: (z) => imgs.forEach((img) => (img.style.width = z ? `${z * 100}%` : "")), destroy: () => frame.box.replaceChildren() });
-  }
-  return (frame.handle = await renderScore(OpenSheetMusicDisplay, frame.box, sheet, null));
+  frame.attach(typeof sheet === "string" ? await renderScore(OpenSheetMusicDisplay, frame.box, sheet, null) : pagesHandle(frame.box, sheet));
 }
 
 /** Obarvené noty, detail vybrané noty a konkrétní seznam chyb s přehráním místa. */
-export async function resultView(root: HTMLElement, xml: string, result: AnalysisResult, audioUrl: string, before?: Compare | null): Promise<() => void> {
+export async function resultView(root: HTMLElement, xml: string, result: AnalysisResult, audioUrl: string, before?: Compare | null, frameOptions: FrameOptions = {}): Promise<() => void> {
   root.innerHTML = "";
   const s = result.summary;
   const headline = h("div", { class: `summary ${s.measures_to_fix ? "bad" : s.measures_warn ? "mid" : "good"}` }, capitalize(s.text));
@@ -127,8 +281,13 @@ export async function resultView(root: HTMLElement, xml: string, result: Analysi
   const diff = before && !result.mismatch ? compare(result, before.result) : null;
   const audio = h("audio", { controls: true, preload: "auto", src: audioUrl, class: "player" });
   const player = segmentPlayer(audio);
-  const pick = h("div", { class: "pick", "aria-live": "polite" }, h("span", { class: "muted small" }, "Ťukni na notu (nebo na ni najeď myší) a uvidíš, co s ní bylo."));
-  const frame = scoreFrame(pick);
+  const pick = h(
+    "div",
+    { class: "pick", "aria-live": "polite" },
+    h("div", { class: "only-full" }, h("b", {}, capitalize(s.text)), diff ? diffBadges(diff) : null),
+    h("div", { class: "muted small" }, "Ťukni na notu (nebo na ni najeď myší) a uvidíš, co s ní bylo."),
+  );
+  const frame = scoreFrame({ ...frameOptions, extra: pick });
   root.append(headline, meta, ...(diff ? [diffBox(diff, before!.label)] : []), ...(tips ? [tips] : []), legend(new Set([...details, ...clean].map((d) => d.kind).concat(diff?.fixed.length ? "fixed" : []))), frame.el, audio);
 
   let handle: ScoreHandle | null = null;
@@ -182,18 +341,20 @@ export async function resultView(root: HTMLElement, xml: string, result: Analysi
   if (bad.length) root.append(h("h3", {}, "Co opravit"), ...bad.map((m) => h("div", { class: `fix st-${m.status}` }, h("b", {}, `Takt ${m.measure}`), ...(m.details?.length ? m.details.map(row) : [h("div", { class: "small" }, m.issues.join(", "))]))));
   if (clean.length) root.append(h("h3", {}, "Čistota hry"), h("p", { class: "muted small" }, "Co se ozvalo mezi tóny. Do chyb se to nepočítá, může to být i dvojhmat nebo dozvuk."), ...clean.map((d) => h("div", { class: "fix" }, h("b", {}, `Takt ${d.measure}`), row(d))));
 
-  frame.handle = handle = await renderScore(OpenSheetMusicDisplay, frame.box, xml, result, { onSelect: show, describe: lines, fixed: diff?.fixed });
+  handle = await renderScore(OpenSheetMusicDisplay, frame.box, xml, result, { onSelect: show, describe: lines, fixed: diff?.fixed });
+  frame.attach(handle);
   return () => {
     document.removeEventListener("keydown", onKey);
-    frame.close();
-    frame.handle?.destroy();
+    frame.destroy();
   };
 }
 
-function diffBox(d: ReturnType<typeof compare>, label: string) {
+function diffBadges(d: ReturnType<typeof compare>) {
   const part = (cls: string, n: number, text: string) => h("span", { class: `badge ${cls}` }, `${text}: ${n}`);
-  return h("div", { class: "diff" }, h("div", { class: "small muted" }, `Oproti nahrávce ${label}`), h("div", { class: "row" }, part("good", d.fixed.length, "opraveno"), part(d.stays.length ? "bad" : "", d.stays.length, "zůstává"), part(d.fresh.length ? "mid" : "", d.fresh.length, "nové")));
+  return h("div", { class: "row" }, part("good", d.fixed.length, "opraveno"), part(d.stays.length ? "bad" : "", d.stays.length, "zůstává"), part(d.fresh.length ? "mid" : "", d.fresh.length, "nové"));
 }
+
+const diffBox = (d: ReturnType<typeof compare>, label: string) => h("div", { class: "diff" }, h("div", { class: "small muted" }, `Oproti nahrávce ${label}`), diffBadges(d));
 
 /** Nahrávka bez hodnocení (noty v PDF): jen poslech. */
 export function audioView(root: HTMLElement, audioUrl: string) {

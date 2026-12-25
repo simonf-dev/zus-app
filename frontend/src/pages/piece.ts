@@ -53,7 +53,7 @@ export async function piecePage(root: HTMLElement, id: string) {
   const p = await api.piece(id);
   const sheet = await api.pieceSheet(id, p.pages ?? 0);
   document.title = `${p.title} – Cvičení ZUŠ`;
-  const score = scoreFrame();
+  const score = scoreFrame({ title: p.title });
   root.replaceChildren(
     h("a", { href: "/", "data-link": true, class: "back" }, "← Přehled"),
     h("h1", {}, p.title),

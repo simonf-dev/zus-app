@@ -11,6 +11,10 @@ export interface ScoreHandle {
   select(m: MeasureResult, note: NoteResult | null): void;
   /** null = podle šířky */
   setZoom(zoom: number | null): void;
+  fit(getHeight: () => number): void;
+  zoom(): number;
+  setCompact(on: boolean): void;
+  measureTop(measureIdx: number): number;
   destroy(): void;
 }
 

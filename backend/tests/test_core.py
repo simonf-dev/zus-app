@@ -509,3 +509,40 @@ def test_badges():
     assert (o["streak"]["level"], o["streak"]["next"]) == (1, 7)
     assert (o["plays"]["level"], o["plays"]["next"]) == (2, 100)  # získaný stupeň zůstává
     assert badges.counts([], [], date(2026, 12, 10))[1] == 0
+
+
+@pytest.mark.parametrize("preset", ["beginner", "strict"])
+def test_one_slip_is_one_mistake(tmp_path, preset):
+    """Jedno zaváhání, špatný tón nebo ticho se nahlásí jednou, ne podruhé u další noty nebo jako tempo taktu."""
+    xml = os.path.join(SCORES, "valcik_amoll.musicxml")
+    sc = load_score(xml, 80)
+
+    def run(change):
+        ev = [[0.3 + n.start_s, 0.3 + n.start_s + n.dur_s, n.midi, n.midi] for n in sc.notes]
+        change(ev)
+        _play_events(str(tmp_path / "a.wav"), ev)
+        r = analyze(xml, str(tmp_path / "a.wav"), tempo_bpm=80, thresholds=PRESETS[preset])
+        return [d for m in r["measures"] for d in m["details"]] + r["clean"]
+
+    def where(d):
+        return d["kind"], d["measure_idx"], d["note_index"]
+
+    def held_too_long(k):
+        def f(ev):  # další nota přijde pozdě a hned se to srovná
+            ev[k][1] += 0.36
+            ev[k + 1][0] += 0.36
+
+        return f
+
+    def wrong(k):
+        def f(ev):
+            ev[k][2] = ev[k][3] = ev[k][2] + 2
+
+        return f
+
+    at = lambda k: (sc.notes[k].measure_idx, sc.notes[k].note_index)  # noqa: E731
+    for k in (5, 9):
+        assert [where(d) for d in run(held_too_long(k))] == [("late", *at(k + 1))], k
+    for k in (11, 13):
+        assert [where(d) for d in run(wrong(k))] == [("wrong", *at(k))], k
+    assert [where(d) for d in run(lambda ev: ev.pop(7))] == [("missing", *at(7))]

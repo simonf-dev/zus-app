@@ -36,6 +36,8 @@ MIN_ERROR_FRAMES = 8  # pro červenou chceme víc důkazů
 MAX_SPREAD_CENTS = 70  # IQR uvnitř noty; víc = nestabilní měření
 TUNING_MAX_CORRECTION = 60  # nejvíc tolik centů rozladění celého nástroje se odečte
 MAX_ESTIMATOR_DISAGREEMENT = 25  # centů mezi CREPE a harmonickým hřebenem
+MIN_SILENT_S = 0.25  # tak dlouhé ticho na místě noty = nezahraná
+SILENT_DB = -32  # proti hlasitým místům nahrávky
 MIN_RHYTHM_ABS_S = 0.05  # pod 50 ms rytmus nikdy nehlásit (přesnost detekce nástupů)
 
 OPEN_STRINGS = {55: "G", 62: "D", 69: "A", 76: "E"}
@@ -203,6 +205,9 @@ def evaluate(score: Score, track: PitchTrack, al: Alignment, onset_env: np.ndarr
                 ev.start_f = s = s2
             e = max(s + 1, e2)
         st = _pitch_stats(track, s, e, sn.midi)
+        if (st is None or st["n"] < 3) and (al.note_frames[i][1] - al.note_frames[i][0]) * HOP_S >= MIN_SILENT_S and np.median(track.rms_db[slice(*al.note_frames[i])]) < SILENT_DB:
+            ev.present = False  # na místě noty je ticho: nezazněla
+            continue
         if st is None or st["n"] < 3:
             # skoro žádné jisté rámce na místě noty -> nevíme
             ev.pitch_status = "uncertain"
@@ -283,6 +288,11 @@ def evaluate(score: Score, track: PitchTrack, al: Alignment, onset_env: np.ndarr
                 ev.pitch_status = "pending" if st["spread"] <= MAX_SPREAD_CENTS else "uncertain"
                 break
 
+    # jeden úsek = správný tón a po něm jiný: ten druhý patří chybějící notě za ním
+    for i in range(n - 1):
+        if evs[i].present and not evs[i + 1].present:
+            _split_wrong(evs, notes, track, i)
+
     # --- 4. ladění nástroje ----------------------------------------------------
     # Odečítá se plynule až do meze. (Dřív se nad 25 c neodečetlo nic a housle
     # naladěné o 26 c níž měly falešně skoro každý tón.)
@@ -323,6 +333,7 @@ def evaluate(score: Score, track: PitchTrack, al: Alignment, onset_env: np.ndarr
         a_g, b_g = a0, b0
     win = max(4 * beat_s, 2 * (score.measures[0]["dur_q"] * 60.0 / score.tempo_qpm) if score.measures else 4 * beat_s)
 
+    slip = 0.0  # poslední nahlášené zaváhání (> 0 pozdě), dokud se hra nesrovná
     for j, i in enumerate(present_idx):
         ev = evs[i]
         if j == 0:
@@ -355,11 +366,20 @@ def evaluate(score: Score, track: PitchTrack, al: Alignment, onset_env: np.ndarr
             ev.rhythm_status = "uncertain"
             continue
         stt = _classify_rhythm(ev.rhythm_dev_beats, mag, th)
+        if stt != "ok" and dev_abs * dev_ioi < 0 and slip * dev_ioi < 0:
+            stt = "ok"  # jen dohání předchozí zaváhání, to už je nahlášené
+        elif stt != "ok" and i >= 2 and not evs[i - 2].present and round(notes[i - 1].midi) == round(notes[i].midi):
+            ev.rhythm_status = "uncertain"  # hranice stejných tónů po vynechané notě se nedá poznat
+            continue
         cap = th.get("after_hold")
         if stt != "ok" and cap and exp_start[i] - exp_start[prev] >= (HOLD_BEATS - 0.01) * beat_s:
             ev.after_hold = cap != "ok"
             stt = cap
         ev.rhythm_status = stt
+        if stt != "ok":
+            slip = ev.rhythm_signed
+        elif abs(dev_abs) <= th["rhythm_ok_beat"] * beat_s * b_l:
+            slip = 0.0  # zpátky v rytmu
 
     # --- 6. navíc zahrané noty -------------------------------------------------
     extra_out = []
@@ -371,6 +391,8 @@ def evaluate(score: Score, track: PitchTrack, al: Alignment, onset_env: np.ndarr
         neighbours = [notes[x].midi for x in (after, after + 1) if 0 <= x < n]
         if any(abs(st["median_midi"] - nm) < 0.8 for nm in neighbours):
             continue  # jen pokračování sousední noty
+        if any(0 <= x < n and evs[x].wrong_note and evs[x].cents_raw is not None and abs(st["median_midi"] - notes[x].midi - evs[x].cents_raw / 100.0) < 0.6 for x in (after, after + 1)):
+            continue  # pokračování špatného tónu, který už je nahlášený
         extra_out.append({"after": after, "start_f": s, "end_f": e, "midi": st["median_midi"], "conf": st["conf"]})
         # nota po navíc zahrané nemá spolehlivý rytmus
         if after + 1 < n and evs[after + 1].rhythm_status in ("warn", "error"):
@@ -430,6 +452,27 @@ def evaluate(score: Score, track: PitchTrack, al: Alignment, onset_env: np.ndarr
         out["summary"]["measures_warn"] = 0
         out["clean"] = []
     return out
+
+
+def _split_wrong(evs, notes, track: PitchTrack, i: int) -> None:
+    """Zarovnání dalo notě i i tón, který zazněl místo následující noty; rozdělí je."""
+    ev, nx = evs[i], evs[i + 1]
+    s, e = ev.start_f, ev.end_f
+    ok = (track.conf[s:e] >= CONF_THR) & ~np.isnan(track.midi[s:e])
+    near = ok & (np.abs(track.midi[s:e] - notes[i].midi) < 0.6)
+    if near.sum() < MIN_STABLE_FRAMES:
+        return
+    cut = int(np.flatnonzero(near)[-1]) + 1
+    rest = _extra_stats(track, s + cut, e)
+    if rest is None or rest["n"] < MIN_ERROR_FRAMES or rest["spread"] > 60 or abs(rest["median_midi"] - notes[i].midi) < 0.7 or abs(rest["median_midi"] - notes[i + 1].midi) < 0.7:
+        return
+    st = _pitch_stats(track, s, s + cut, notes[i].midi)
+    ev.end_f, ev.cents_raw, ev.spread, ev.n_stable, ev.wrong_note = s + cut, st["median"], st["spread"], st["n"], False
+    ev.pitch_status = "pending" if st["spread"] <= MAX_SPREAD_CENTS else "uncertain"
+    nx.present, nx.wrong_note, nx.pitch_status = True, True, "pending"
+    nx.start_f, nx.end_f, nx.onset_s = s + cut, e, (s + cut) * HOP_S
+    nx.cents_raw = (rest["median_midi"] - notes[i + 1].midi) * 100.0
+    nx.n_stable, nx.spread, nx.confidence = rest["n"], rest["spread"], round(rest["conf"], 3)
 
 
 LOOKAHEAD_PEAK = 8
@@ -652,7 +695,11 @@ def _build_output(score, track, evs, extras, th, a_g, b_g, applied, tuning, off)
                     m["tempo_bpm"] = round(bpm, 1)
                     rel = bpm / played_bpm - 1.0 if played_bpm else 0.0
                     # takt s vynechanou / navíc notou je kratší/delší strukturálně, je už červený
-                    if abs(rel) > th["tempo_warn"] and not structural and "tempo" not in (th.get("skip") or []):
+                    # jedno zaváhání není jiné tempo: musí být odchýlená většina tónů a žádná rytmická chyba
+                    steps = [((y1 - y0) / (x1 - x0) / b_g - 1.0) * (-1 if rel > 0 else 1) for (x0, y0), (x1, y1) in zip(pts[:-1], pts[1:]) if x1 > x0]
+                    steady = np.mean([q > 0.5 * th["tempo_warn"] for q in steps]) >= 0.65
+                    slipped = any(ev.rhythm_status in ("warn", "error") for sn, ev in [*by_m.get(mi, []), *by_m.get(mi + 1, [])[:1]])
+                    if abs(rel) > th["tempo_warn"] and steady and not slipped and not structural and "tempo" not in (th.get("skip") or []):
                         m["tempo_flag"] = "faster" if rel > 0 else "slower"
 
     to_fix = 0

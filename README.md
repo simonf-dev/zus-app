@@ -88,7 +88,9 @@ Noty: MusicXML se hodnotí. PDF (`zus/pdf.py`) se převede na obrázky stránek,
 a nahrávku si poslechne učitel.
 
 Žák si u kterékoli nahrávky zvolí „Hrát znovu podle téhle“: v notách pak má jen značky, na co si dát pozor,
-a po dohrání vidí, co je opravené, co zůstává a co je nové. Mezerník nahrává a ukončuje, šipky ← → chodí po chybách.
+a po dohrání vidí, co je opravené, co zůstává a co je nové. Hraje se přes celou obrazovku a noty se samy
+vejdou celé (dvěma prsty nebo na touchpadu jde přiblížit); metronom naváže na odpočet a klepe i při nahrávání.
+Mezerník nahrává a ukončuje, šipky ← → chodí po chybách.
 
 Popis chyb (`zus/explain.py`) říká u každé noty, co se stalo: jiný tón a jaký, výš/níž, brzy/pozdě a proč
 (mezera, předchozí nota moc dlouhá/krátká), vynechaná, navíc. „Čistota hry“ (krátký cizí tón, sjezd, mezera)
