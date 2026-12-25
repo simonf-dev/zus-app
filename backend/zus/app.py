@@ -21,13 +21,14 @@ import zipfile
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from pydantic import BaseModel, Field
 
 from . import auth
-from .db import DB
+from .db import DB, now
 from .evaluate import CHECKS, PRESETS
 
 log = logging.getLogger("zus")
@@ -47,6 +48,7 @@ DEMO = {  # žák -> (nahrávka, před kolika dny)
 }
 DEFAULT_PASSWORD = "zus"
 DEFAULT_STUDENT = "Matěj (ukázka)"
+RECENT = 200
 SESSION_COOKIE = "zus_session"
 SESSION_DAYS = 180
 MIN_PASSWORD = 6
@@ -74,7 +76,56 @@ def _new_student(name: str) -> str:
     return sid
 
 
-_seed_accounts()
+def _own_assignments() -> None:
+    """Převod na úkoly jen pro jednoho žáka: sdílené úkoly se rozdělí, vlastní noty se přesunou do skladeb."""
+    if db.version() >= 1:
+        return
+    bundled = set()
+    for folder in (LIBRARY_DIR, DEMO_DIR):
+        for name in os.listdir(folder):
+            if name.endswith(".musicxml"):
+                with open(os.path.join(folder, name), "rb") as f:
+                    bundled.add(f.read())
+    pieces: dict[bytes, str] = {}
+    for a in db.assignments():
+        with open(a["musicxml_path"], "rb") as f:
+            xml = f.read()
+        sample = a.get("sample_path")  # den stará podoba, kdy ukázka patřila k úkolu
+        if xml not in bundled or sample:
+            if xml not in pieces:
+                pid = uuid.uuid4().hex
+                pdir = os.path.join(DATA_DIR, "pieces", pid)
+                os.makedirs(pdir, exist_ok=True)
+                shutil.copyfile(a["musicxml_path"], os.path.join(pdir, "score.musicxml"))
+                if sample and os.path.exists(sample):
+                    shutil.copyfile(sample, os.path.join(pdir, "sample.m4a"))
+                    sample = os.path.join(pdir, "sample.m4a")
+                else:
+                    sample = None
+                db.create_piece(pid, a["title"], os.path.join(pdir, "score.musicxml"), a["tempo_bpm"], sample)
+                pieces[xml] = pid
+            db.update_assignment(a["id"], piece_id=pieces[xml])
+            a["piece_id"] = pieces[xml]
+        for pair in db.assigned("assignment_id", a["id"])[1:]:
+            aid = uuid.uuid4().hex
+            adir = os.path.join(DATA_DIR, "assignments", aid)
+            os.makedirs(os.path.join(adir, "submissions"), exist_ok=True)
+            score = os.path.join(adir, "score.musicxml")
+            shutil.copyfile(a["musicxml_path"], score)
+            moved = {}
+            for sub in db.submissions(a["id"]):
+                if sub["student_id"] != pair["student_id"]:
+                    continue
+                moved[sub["id"]] = os.path.join(adir, "submissions", os.path.basename(sub["audio_path"]))
+                for src, dst in ((sub["audio_path"], moved[sub["id"]]), (playback_path(sub["audio_path"]), playback_path(moved[sub["id"]]))):
+                    if os.path.exists(src):
+                        shutil.copyfile(src, dst)
+            old = {sub["id"]: sub["audio_path"] for sub in db.submissions(a["id"])}
+            new = dict(id=aid, musicxml_path=score, student_token=secrets.token_urlsafe(16), teacher_token=secrets.token_urlsafe(20))
+            db.split_assignment(a, new, pair["student_id"], moved)
+            for sid in moved:
+                _remove_audio(old[sid])
+    db.set_version(1)
 
 
 # ---------------------------------------------------------------------------
@@ -299,28 +350,133 @@ def _read_score_upload(name: str, data: bytes) -> bytes:
     return data
 
 
-def _public(a: dict, teacher: bool) -> dict:
-    out = {
+def _sample_path(a: dict) -> str | None:
+    """Ukázka patří ke skladbě, ze které úkol vznikl."""
+    p = db.piece(a["piece_id"])
+    return p["sample_path"] if p else None
+
+
+def _public(a: dict) -> dict:
+    return {
         "title": a["title"],
         "tempo_bpm": a["tempo_bpm"],
         "beats_per_measure": a["beats_per_measure"],
         "preset": a["preset"],
         "thresholds": a["thresholds"],
         "n_notes": a["n_notes"],
-        "per_week": a["per_week"],
+        "goal": a["goal"],
+        "ended_at": a["ended_at"],
         "note": a["note"],
-        "has_sample": bool(a["sample_path"]),
-        "created_at": a["created_at"],
+        "has_sample": bool(_sample_path(a)),
     }
-    if teacher:
-        out["teacher_token"] = a["teacher_token"]
-        out["students"] = [{"id": p["student_id"], "name": p["student_name"]} for p in db.assigned("assignment_id", a["id"])]
-    return out
 
 
-@app.get("/api/library", dependencies=[Depends(_teacher)])
-def library_list():
-    return list(LIBRARY.values())
+# ---------------------------------------------------------------------------
+# Skladby
+# ---------------------------------------------------------------------------
+
+
+def _pieces() -> dict:
+    mine = [{**{k: p[k] for k in ("id", "title", "tempo_bpm")}, "has_sample": bool(p["sample_path"])} for p in db.pieces()]
+    return {"mine": mine, "library": list(LIBRARY.values())}
+
+
+def _piece(pid: str) -> dict:
+    """Skladba učitele, nebo z obecné knihovny."""
+    if pid in LIBRARY:
+        return {**LIBRARY[pid], "musicxml_path": os.path.join(LIBRARY_DIR, pid + ".musicxml"), "sample_path": None}
+    p = db.piece(pid)
+    if p is None:
+        raise HTTPException(404, "Skladba neexistuje.")
+    return p
+
+
+def _my_piece(pid: str) -> dict:
+    p = _piece(pid)
+    if pid in LIBRARY:
+        raise HTTPException(400, "Skladby z obecné knihovny nejde měnit.")
+    return p
+
+
+@app.get("/api/pieces", dependencies=[Depends(_teacher)])
+def pieces():
+    return _pieces()
+
+
+@app.post("/api/pieces", dependencies=[Depends(_teacher)])
+async def create_piece(title: str = Form(...), musicxml: UploadFile = File(...), sample: UploadFile | None = File(None)):
+    title = title.strip()[:200]
+    if not title:
+        raise HTTPException(400, "Chybí název skladby.")
+    raw = await musicxml.read(MAX_SCORE_BYTES + 1)
+    if len(raw) > MAX_SCORE_BYTES:
+        raise HTTPException(413, "Soubor s notami je příliš velký.")
+    try:
+        xml = _read_score_upload(musicxml.filename or "", raw)
+    except Exception:
+        raise HTTPException(400, "Soubor .mxl se nepodařilo rozbalit.")
+    pid = uuid.uuid4().hex
+    pdir = os.path.join(DATA_DIR, "pieces", pid)
+    os.makedirs(pdir, exist_ok=True)
+    path = os.path.join(pdir, "score.musicxml")
+    try:
+        with open(path, "wb") as f:
+            f.write(xml)
+        info = await asyncio.to_thread(_score_info, path, None)
+        sample_path = await _store_sample(pdir, sample) if sample is not None and sample.filename else None
+    except HTTPException:
+        _rmtree(pdir)
+        raise
+    db.create_piece(pid, title, path, info["tempo_bpm"], sample_path)
+    return {"id": pid}
+
+
+@app.get("/api/pieces/{pid}", dependencies=[Depends(_teacher)])
+def piece(pid: str):
+    p = _piece(pid)
+    return {"id": pid, "title": p["title"], "composer": p.get("composer"), "tempo_bpm": p["tempo_bpm"], "has_sample": bool(p["sample_path"]), "mine": pid not in LIBRARY}
+
+
+@app.get("/api/pieces/{pid}/score", dependencies=[Depends(_teacher)])
+def piece_score(pid: str):
+    return FileResponse(_piece(pid)["musicxml_path"], media_type="application/vnd.recordare.musicxml+xml")
+
+
+@app.get("/api/pieces/{pid}/sample", dependencies=[Depends(_teacher)])
+def piece_sample(pid: str):
+    return _sample_response(_piece(pid)["sample_path"])
+
+
+@app.post("/api/pieces/{pid}/sample", dependencies=[Depends(_teacher)])
+async def set_sample(pid: str, audio: UploadFile = File(...)):
+    p = _my_piece(pid)
+    db.set_sample(pid, await _store_sample(os.path.dirname(p["musicxml_path"]), audio))
+    if p["sample_path"]:
+        _remove_audio(p["sample_path"])
+    return {"ok": True}
+
+
+@app.delete("/api/pieces/{pid}/sample", dependencies=[Depends(_teacher)])
+def delete_sample(pid: str):
+    p = _my_piece(pid)
+    db.set_sample(pid, None)
+    if p["sample_path"]:
+        _remove_audio(p["sample_path"])
+    return {"ok": True}
+
+
+@app.delete("/api/pieces/{pid}", dependencies=[Depends(_teacher)])
+def delete_piece(pid: str):
+    p = _my_piece(pid)
+    db.delete_piece(pid)
+    _rmtree(os.path.dirname(p["musicxml_path"]))
+    return {"ok": True}
+
+
+def _sample_response(path: str | None) -> FileResponse:
+    if not path or not os.path.exists(path):
+        raise HTTPException(404, "Skladba nemá ukázku.")
+    return FileResponse(path, media_type="audio/mp4")
 
 
 @app.get("/api/presets")
@@ -328,69 +484,18 @@ def presets():
     return PRESETS
 
 
-@app.post("/api/assignments", dependencies=[Depends(_teacher)])
-async def create_assignment(
-    title: str = Form(...),
-    musicxml: UploadFile | None = File(None),
-    library: str = Form(""),
-    tempo_bpm: float | None = Form(None),
-    preset: str = Form("beginner"),
-    cents_ok: float | None = Form(None),
-    cents_err: float | None = Form(None),
-    skip: list[str] = Form([]),
-    students: list[str] = Form([]),
-    per_week: int = Form(0),
-    note: str = Form(""),
-    sample: UploadFile | None = File(None),
-):
-    title = title.strip()[:200]
-    if not title:
-        raise HTTPException(400, "Chybí název úkolu.")
-    th = _thresholds(preset, cents_ok, cents_err, skip)
-    if tempo_bpm is not None and not (20 <= tempo_bpm <= 300):
-        raise HTTPException(400, "Tempo musí být mezi 20 a 300.")
-    if library:
-        if library not in LIBRARY:
-            raise HTTPException(400, "Skladba v knihovně není.")
-        with open(os.path.join(LIBRARY_DIR, library + ".musicxml"), "rb") as f:
-            xml = f.read()
-    elif musicxml is None:
-        raise HTTPException(400, "Vyberte skladbu z knihovny nebo nahrajte vlastní noty.")
-    else:
-        raw = await musicxml.read(MAX_SCORE_BYTES + 1)
-        if len(raw) > MAX_SCORE_BYTES:
-            raise HTTPException(413, "Soubor s notami je příliš velký.")
-        try:
-            xml = _read_score_upload(musicxml.filename or "", raw)
-        except Exception:
-            raise HTTPException(400, "Soubor .mxl se nepodařilo rozbalit.")
-    plan = _plan(per_week, note)
-    aid = await asyncio.to_thread(_store_assignment, title, xml, tempo_bpm, preset, th, plan)
-    if sample is not None and sample.filename:
-        try:
-            await _store_sample(db.assignment_by("id", aid), sample)
-        except HTTPException:
-            _delete_assignment(db.assignment_by("id", aid))
-            raise
-    for student_id in students:
-        if db.student_by("id", student_id):
-            db.assign(aid, student_id, secrets.token_urlsafe(16))
-    return _public(db.assignment_by("id", aid), teacher=True)
+def _plan(goal: int, note: str) -> dict:
+    """Zadání pro žáka: kolikrát skladbu zahrát do příští hodiny a vzkaz."""
+    if not 0 <= goal <= 50:
+        raise HTTPException(400, "Kolikrát zahrát musí být 0 až 50.")
+    return {"goal": goal or None, "note": note.strip()[:1000]}
 
 
-def _plan(per_week: int, note: str) -> dict:
-    """Doporučení žákovi: kolik dní v týdnu hrát a vzkaz."""
-    if not 0 <= per_week <= 7:
-        raise HTTPException(400, "Počet dní v týdnu musí být 0 až 7.")
-    return {"per_week": per_week or None, "note": note.strip()[:1000]}
-
-
-async def _store_sample(a: dict, audio: UploadFile) -> None:
-    """Ukázka od učitele: převede se do formátu, který přehraje každý mobil."""
+async def _store_sample(folder: str, audio: UploadFile) -> str:
+    """Ukázku od učitele převede do formátu, který přehraje každý mobil, a vrátí cestu."""
     from .audio import transcode_for_playback
 
-    adir = os.path.dirname(a["musicxml_path"])
-    raw = os.path.join(adir, f"sample-{uuid.uuid4().hex}")
+    raw = os.path.join(folder, f"sample-{uuid.uuid4().hex}")
     dst = raw + ".m4a"
     try:
         await _save_upload(audio, raw)
@@ -401,9 +506,13 @@ async def _store_sample(a: dict, audio: UploadFile) -> None:
         raise HTTPException(400, "Ukázku se nepodařilo přečíst jako zvuk.")
     finally:
         _remove_audio(raw)
-    db.set_sample(a["id"], dst)
-    if a["sample_path"]:
-        _remove_audio(a["sample_path"])
+    return dst
+
+
+def _tempo(tempo_bpm: float | None) -> float | None:
+    if tempo_bpm is not None and not 20 <= tempo_bpm <= 300:
+        raise HTTPException(400, "Tempo musí být mezi 20 a 300.")
+    return tempo_bpm
 
 
 def _thresholds(preset: str, cents_ok: float | None = None, cents_err: float | None = None, skip: list[str] | None = None) -> dict:
@@ -422,43 +531,34 @@ def _thresholds(preset: str, cents_ok: float | None = None, cents_err: float | N
     return th
 
 
-def _store_assignment(title: str, xml: bytes, tempo_bpm: float | None, preset: str, th: dict, plan: dict | None = None) -> str:
-    """Uloží noty a založí úkol, vrací jeho id."""
-    aid = uuid.uuid4().hex
-    adir = os.path.join(DATA_DIR, "assignments", aid)
-    os.makedirs(adir, exist_ok=True)
-    path = os.path.join(adir, "score.musicxml")
-    with open(path, "wb") as f:
-        f.write(xml)
-
+def _score_info(path: str, tempo_bpm: float | None) -> dict:
     from .score import load_score
 
     try:
         sc = load_score(path, tempo_bpm)
     except Exception:
-        _rmtree(adir)
         raise HTTPException(400, "Soubor se nepodařilo přečíst jako MusicXML.")
     if not sc.notes:
-        _rmtree(adir)
         raise HTTPException(400, "V notách nejsou žádné noty.")
-
     durs = Counter(round(m["dur_q"], 3) for m in sc.measures)
-    bpm_measure = durs.most_common(1)[0][0] / sc.beat_q if durs else 4
-
-    a = dict(
-        id=aid,
-        title=title,
-        musicxml_path=path,
+    return dict(
         tempo_bpm=round(sc.tempo_qpm / sc.beat_q, 2),
-        beats_per_measure=bpm_measure,
-        preset=preset,
-        thresholds=th,
-        student_token=secrets.token_urlsafe(16),
-        teacher_token=secrets.token_urlsafe(20),
+        beats_per_measure=durs.most_common(1)[0][0] / sc.beat_q if durs else 4,
         n_notes=len(sc.notes),
-        **(plan or {}),
     )
-    db.create_assignment(**a)
+
+
+def _store_assignment(student_id: str, title: str, score: str, tempo_bpm: float | None, preset: str, th: dict, **extra) -> str:
+    """Založí žákovi úkol s vlastní kopií not, vrací jeho id."""
+    info = _score_info(score, tempo_bpm)
+    aid = uuid.uuid4().hex
+    adir = os.path.join(DATA_DIR, "assignments", aid)
+    os.makedirs(os.path.join(adir, "submissions"), exist_ok=True)
+    path = os.path.join(adir, "score.musicxml")
+    shutil.copyfile(score, path)
+    tokens = dict(student_token=secrets.token_urlsafe(16), teacher_token=secrets.token_urlsafe(20))
+    db.create_assignment(id=aid, title=title, musicxml_path=path, preset=preset, thresholds=th, **info, **tokens, **extra)
+    db.assign(aid, student_id, secrets.token_urlsafe(16))
     return aid
 
 
@@ -485,9 +585,10 @@ def _teacher_task(token: str, user: dict = Depends(_teacher)) -> dict:
 def student_assignment(a: dict = Depends(_student_task)):
     p = a["student"]
     return {
-        **_public(a, teacher=False),
-        "student": {"name": p["student_name"]},
-        "submissions": [s for s in db.submissions(a["id"]) if s["student_id"] == p["student_id"]],
+        **_public(a),
+        "student": {"id": p["student_id"], "name": p["student_name"]},
+        "played": db.played(p["student_id"]).get(a["id"], 0),
+        "submissions": [{k: v for k, v in s.items() if k != "audio_path"} for s in db.submissions(a["id"]) if s["student_id"] == p["student_id"]],
     }
 
 
@@ -497,14 +598,26 @@ def pupil_home(user: dict = Depends(_user)):
     if not user["student_id"]:
         raise HTTPException(403, "Tohle je stránka žáka.")
     st = db.student_by("id", user["student_id"])
-    times = db.practice_times(st["id"])
-    keys = ("token", "title", "tempo_bpm", "n_submissions", "last_submission_at", "per_week", "new_comments")
-    return {"name": st["name"], "assignments": [{**{k: p[k] for k in keys}, "practiced": times.get(p["assignment_id"], [])} for p in db.assigned("student_id", st["id"])]}
+    played = db.played(st["id"])
+    keys = ("token", "title", "tempo_bpm", "n_submissions", "last_submission_at", "goal", "ended_at", "new_comments")
+    last = db.lessons(st["id"])[:1]
+    return {
+        "name": st["name"],
+        "lesson": {k: last[0][k] for k in ("held_at", "next_date", "note")} if last else None,
+        "assignments": [{**{k: p[k] for k in keys}, "played": played.get(p["assignment_id"], 0)} for p in db.assigned("student_id", st["id"])],
+    }
 
 
 @app.get("/api/teacher/{token}")
 def teacher_assignment(a: dict = Depends(_teacher_task)):
-    return {**_public(a, teacher=True), "submissions": db.submissions(a["id"])}
+    pair = db.assigned("assignment_id", a["id"])
+    return {
+        **_public(a),
+        "student": {"id": pair[0]["student_id"], "name": pair[0]["student_name"]} if pair else None,
+        "played": db.played(pair[0]["student_id"]).get(a["id"], 0) if pair else 0,
+        "history": [{"held_at": le["held_at"], **t} for le in db.lessons(pair[0]["student_id"]) for t in le["review"] if t["id"] == a["id"]] if pair else [],
+        "submissions": [s for s in db.submission_list(student_id=pair[0]["student_id"] if pair else None) if s["assignment_id"] == a["id"]],
+    }
 
 
 @app.post("/api/teacher/{token}/settings")
@@ -513,14 +626,16 @@ async def assignment_settings(
     cents_ok: float | None = Form(None),
     cents_err: float | None = Form(None),
     skip: list[str] = Form([]),
-    per_week: int = Form(0),
+    goal: int = Form(0),
     note: str = Form(""),
+    tempo_bpm: float | None = Form(None),
     a: dict = Depends(_teacher_task),
 ):
-    """Změní nastavení úkolu; když se změnila přísnost, znovu vyhodnotí jeho nahrávky."""
+    """Změní nastavení úkolu; když se změnila přísnost nebo tempo, znovu vyhodnotí jeho nahrávky."""
     th = _thresholds(preset, cents_ok, cents_err, skip)
-    db.set_assignment_rating(a["id"], preset, th, **_plan(per_week, note))
-    if preset == a["preset"] and th == _current_thresholds(a):
+    tempo = _tempo(tempo_bpm) or a["tempo_bpm"]
+    db.update_assignment(a["id"], preset=preset, thresholds=th, tempo_bpm=tempo, **_plan(goal, note))
+    if tempo == a["tempo_bpm"] and preset == a["preset"] and th == _current_thresholds(a):
         return {"requeued": 0}
     subs = db.submissions(a["id"])
     for s in subs:
@@ -529,25 +644,27 @@ async def assignment_settings(
     return {"requeued": len(subs)}
 
 
-@app.post("/api/teacher/{token}/sample")
-async def set_sample(audio: UploadFile = File(...), a: dict = Depends(_teacher_task)):
-    await _store_sample(a, audio)
+@app.post("/api/teacher/{token}/ended")
+def end_assignment(on: bool = Form(...), a: dict = Depends(_teacher_task)):
+    """Ukončí úkol mimo hodinu, nebo ho vrátí mezi platné."""
+    db.update_assignment(a["id"], ended_at=now() if on else None)
     return {"ok": True}
 
 
-@app.delete("/api/teacher/{token}/sample")
-def delete_sample(a: dict = Depends(_teacher_task)):
-    db.set_sample(a["id"], None)
-    if a["sample_path"]:
-        _remove_audio(a["sample_path"])
+@app.delete("/api/teacher/{token}")
+def delete_assignment(a: dict = Depends(_teacher_task)):
+    _delete_assignment(a)
     return {"ok": True}
+
+
+def _delete_assignment(a: dict) -> None:
+    db.delete_assignment(a["id"])
+    _rmtree(os.path.dirname(a["musicxml_path"]))
 
 
 @app.get("/api/{role}/{token}/sample")
 def sample_file(a: dict = Depends(_assignment)):
-    if not a["sample_path"] or not os.path.exists(a["sample_path"]):
-        raise HTTPException(404, "Úkol nemá ukázku.")
-    return FileResponse(a["sample_path"], media_type="audio/mp4")
+    return _sample_response(_sample_path(a))
 
 
 @app.get("/api/{role}/{token}/score")
@@ -625,7 +742,15 @@ def comment_seen(sid: str, a: dict = Depends(_student_task), user: dict = Depend
 def star(sid: str, on: bool = Form(...), a: dict = Depends(_student_task)):
     """Žák vybere nejlepší nahrávku ke kontrole; na úkol je jen jedna."""
     s = _submission(a, sid)
+    if on:
+        db.set_teacher_seen(s["id"], False)  # vybraná nahrávka je pro učitele zase nová
     db.set_star(s["id"], a["id"], a["student"]["student_id"], on)
+    return {"ok": True}
+
+
+@app.post("/api/teacher/{token}/submissions/{sid}/viewed")
+def teacher_viewed(sid: str, on: bool = Form(...), a: dict = Depends(_teacher_task)):
+    db.set_teacher_seen(_submission(a, sid)["id"], on)
     return {"ok": True}
 
 
@@ -716,31 +841,93 @@ def _student(sid: str) -> dict:
 def admin_student(sid: str):
     s = _student(sid)
     acc = db.account_by("student_id", sid)
-    times = db.practice_times(sid)
+    played = db.played(sid)
     mine = db.assigned("student_id", sid)
-    ids = {p["assignment_id"] for p in mine}
     return {
         "student": {**_student_public(s), "username": acc["username"] if acc else None},
         "assignments": [
-            {**{k: p[k] for k in ("title", "tempo_bpm", "preset", "per_week", "teacher_token", "n_submissions", "last_submission_at")}, "practiced": times.get(p["assignment_id"], [])} for p in mine
+            {**{k: p[k] for k in ("title", "tempo_bpm", "preset", "goal", "note", "ended_at", "teacher_token", "n_submissions", "last_submission_at")}, "played": played.get(p["assignment_id"], 0)} for p in mine
         ],
-        "available": [{"id": a["id"], "title": a["title"]} for a in db.assignments() if a["id"] not in ids],
+        "lessons": db.lessons(sid),
+        "pieces": _pieces(),
         "submissions": db.submission_list(student_id=sid),
     }
 
 
 @app.post("/api/admin/students/{sid}/assignments", dependencies=[Depends(_teacher)])
-def admin_assign(sid: str, assignment_id: str = Form(...)):
+def create_assignment(
+    sid: str,
+    piece: str = Form(...),
+    tempo_bpm: float | None = Form(None),
+    preset: str = Form("beginner"),
+    cents_ok: float | None = Form(None),
+    cents_err: float | None = Form(None),
+    skip: list[str] = Form([]),
+    goal: int = Form(0),
+    note: str = Form(""),
+):
+    """Zadá skladbu jednomu žákovi."""
     _student(sid)
-    if db.assignment_by("id", assignment_id) is None:
-        raise HTTPException(404, "Úkol neexistuje.")
-    db.assign(assignment_id, sid, secrets.token_urlsafe(16))
+    p = _piece(piece)
+    th = _thresholds(preset, cents_ok, cents_err, skip)
+    aid = _store_assignment(sid, p["title"], p["musicxml_path"], _tempo(tempo_bpm), preset, th, **_plan(goal, note), piece_id=None if piece in LIBRARY else piece)
+    return {"teacher_token": db.assignment_by("id", aid)["teacher_token"]}
+
+
+class LessonTask(BaseModel):
+    token: str
+    keep: bool
+    goal: int = 0
+    note: str = ""
+
+
+class LessonIn(BaseModel):
+    note: str = Field("", max_length=5000)
+    private_note: str = Field("", max_length=5000)
+    next_date: date | None = None
+    tasks: list[LessonTask] = []
+
+
+@app.post("/api/admin/students/{sid}/lessons", dependencies=[Depends(_teacher)])
+def create_lesson(sid: str, body: LessonIn):
+    """Zapíše hodinu: poznámky, jak dopadly úkoly od minula, co platí dál a co končí. Počítání začíná znovu."""
+    _student(sid)
+    played = db.played(sid)
+    active = {p["teacher_token"]: p for p in db.assigned("student_id", sid) if not p["ended_at"]}
+    review, changes = [], {}
+    for t in body.tasks:
+        if (p := active.get(t.token)) is None:
+            continue  # mezitím smazaný nebo ukončený
+        plan = _plan(t.goal, t.note)
+        aid = p["assignment_id"]
+        review.append({"id": aid, "title": p["title"], "goal": p["goal"], "played": played.get(aid, 0), "keep": t.keep, "next_goal": plan["goal"] if t.keep else None})
+        changes[aid] = {"keep": t.keep, "goal": plan["goal"], "note": plan["note"]} if t.keep else {"keep": False, "goal": p["goal"], "note": p["note"]}
+    db.save_lesson({"id": uuid.uuid4().hex, "student_id": sid, "review": review, **_lesson_fields(body)}, changes)
+    return {"ok": True}
+
+
+def _lesson_fields(body: LessonIn) -> dict:
+    return {"note": body.note.strip(), "private_note": body.private_note.strip(), "next_date": body.next_date.isoformat() if body.next_date else None}
+
+
+@app.post("/api/admin/lessons/{lid}", dependencies=[Depends(_teacher)])
+def edit_lesson(lid: str, body: LessonIn):
+    if not db.update_lesson(lid, **_lesson_fields(body)):
+        raise HTTPException(404, "Hodina neexistuje.")
+    return {"ok": True}
+
+
+@app.delete("/api/admin/lessons/{lid}", dependencies=[Depends(_teacher)])
+def delete_lesson(lid: str):
+    db.delete_lesson(lid)
     return {"ok": True}
 
 
 @app.delete("/api/admin/students/{sid}", dependencies=[Depends(_teacher)])
 def admin_delete_student(sid: str):
     _student(sid)
+    for p in db.assigned("student_id", sid):
+        _delete_assignment(db.assignment_by("id", p["assignment_id"]))
     for path in db.delete_student(sid):
         _remove_audio(path)
     return {"ok": True}
@@ -748,25 +935,23 @@ def admin_delete_student(sid: str):
 
 @app.get("/api/admin/overview", dependencies=[Depends(_teacher)])
 def admin_overview():
-    assignments = []
-    for a in db.assignments():
-        out = _public(a, teacher=True)
-        out.update(id=a["id"], n_submissions=a["n_submissions"], last_submission_at=a["last_submission_at"])
-        assignments.append(out)
-    return {"stats": db.stats(), "assignments": assignments, "to_check": db.submission_list(to_check=True), "recent": db.submission_list(limit=20), "students": [_student_public(s) for s in db.students()]}
+    students = []
+    for s in db.students():
+        played = db.played(s["id"])
+        goals = [{"goal": p["goal"], "played": played.get(p["assignment_id"], 0)} for p in db.assigned("student_id", s["id"]) if not p["ended_at"]]
+        last = db.lessons(s["id"])[:1]
+        students.append({**_student_public(s), "goals": goals, "next_date": last[0]["next_date"] if last else None})
+    return {"recent": db.submission_list(limit=RECENT), "students": students, "pieces": _pieces()}
 
 
 @app.post("/api/admin/demo", dependencies=[Depends(_teacher)])
 async def admin_demo():
     """Založí ukázkový úkol a žáka se syntetickými nahrávkami (data nahrání jsou smyšlená)."""
-    with open(os.path.join(DEMO_DIR, "valcik.musicxml"), "rb") as f:
-        aid = await asyncio.to_thread(_store_assignment, "Ukázka: Valčík a moll", f.read(), None, "beginner", _thresholds("beginner"))
-    sdir = os.path.join(DATA_DIR, "assignments", aid, "submissions")
-    os.makedirs(sdir, exist_ok=True)
     for name, files in DEMO.items():
         st = db.student_by("name", name)
         student_id = st["id"] if st else _new_student(name)
-        db.assign(aid, student_id, secrets.token_urlsafe(16))
+        aid = await asyncio.to_thread(_store_assignment, student_id, "Ukázka: Valčík a moll", os.path.join(DEMO_DIR, "valcik.musicxml"), None, "beginner", _thresholds("beginner"))
+        sdir = os.path.join(DATA_DIR, "assignments", aid, "submissions")
         for file, days_ago in files:
             sid = uuid.uuid4().hex
             path = os.path.join(sdir, sid + ".m4a")
@@ -777,18 +962,8 @@ async def admin_demo():
     return {"ok": True}
 
 
-@app.delete("/api/admin/assignments/{aid}", dependencies=[Depends(_teacher)])
-def admin_delete_assignment(aid: str):
-    a = db.assignment_by("id", aid)
-    if a is None:
-        raise HTTPException(404, "Úkol neexistuje.")
-    _delete_assignment(a)
-    return {"ok": True}
-
-
-def _delete_assignment(a: dict) -> None:
-    db.delete_assignment(a["id"])
-    _rmtree(os.path.dirname(a["musicxml_path"]))
+_seed_accounts()
+_own_assignments()
 
 
 @app.get("/api/health")

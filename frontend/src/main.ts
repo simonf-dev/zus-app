@@ -3,10 +3,11 @@ import { api, ApiError } from "./api";
 import { h } from "./dom";
 import { accountPage, loginPage } from "./pages/account";
 import { adminPage, studentAdminPage } from "./pages/admin";
-import { createPage } from "./pages/create";
+import { lessonPage } from "./pages/lesson";
+import { piecePage } from "./pages/piece";
 import { pupilPage } from "./pages/pupil";
 import { studentPage } from "./pages/student";
-import { teacherPage } from "./pages/teacher";
+import { recordingPage, teacherPage } from "./pages/teacher";
 import type { Me } from "./types";
 
 const root = document.getElementById("app")!;
@@ -14,7 +15,7 @@ const nav = document.querySelector<HTMLElement>(".top nav")!;
 let me: Me | null = null;
 
 const NAV = {
-  teacher: [["/", "Přehled"], ["/novy", "Nový úkol"], ["/ucet", "Účet"]],
+  teacher: [["/", "Přehled"], ["/ucet", "Účet"]],
   student: [["/", "Moje úkoly"], ["/ucet", "Účet"]],
 };
 
@@ -48,10 +49,11 @@ function page(p: string, me: Me): Promise<void> | void {
   if (p === "/ucet") return accountPage(root, me, askLogin);
   if ((m = p.match(/^\/zak\/([^/]+)$/))) return studentPage(root, decodeURIComponent(m[1]));
   if (me.role === "student") return pupilPage(root);
-  if ((m = p.match(/^\/ucitel\/([^/]+)\/nahravka\/([0-9a-f]+)$/))) return teacherPage(root, decodeURIComponent(m[1]), m[2]);
+  if ((m = p.match(/^\/ucitel\/([^/]+)\/nahravka\/([0-9a-f]+)$/))) return recordingPage(root, decodeURIComponent(m[1]), m[2]);
   if ((m = p.match(/^\/ucitel\/([^/]+)$/))) return teacherPage(root, decodeURIComponent(m[1]));
   if ((m = p.match(/^\/admin\/zak\/([0-9a-f]+)$/))) return studentAdminPage(root, m[1]);
-  if (p === "/novy") return createPage(root, new URLSearchParams(location.search).get("zak"));
+  if ((m = p.match(/^\/admin\/zak\/([0-9a-f]+)\/hodina$/))) return lessonPage(root, m[1]);
+  if ((m = p.match(/^\/skladba\/([\w-]+)$/))) return piecePage(root, m[1]);
   return adminPage(root, me);
 }
 

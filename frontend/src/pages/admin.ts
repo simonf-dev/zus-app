@@ -1,11 +1,12 @@
 import { api } from "../api";
-import { copyText, formatDate, formatDuration, go, h, plural, practiceText } from "../dom";
-import type { Login, Me, Overview, Recording, Student, StudentDetail } from "../types";
-import { levelName } from "./rating";
+import { action, copyText, formatDate, formatDuration, go, formatDay, goalBar, h, plural } from "../dom";
+import type { Login, Me, Overview, StudentDetail } from "../types";
+import { lessonsCard } from "./lesson";
+import { pieceFields, piecesCard } from "./piece";
+import { levelName, planFields, ratingData, ratingFields } from "./rating";
+import { recordingList, refreshWhilePending } from "./recordings";
 
-const recordings = (n: number) => plural(n, "nahrávka", "nahrávky", "nahrávek");
-
-// --- přehled ----------------------------------------------------------------
+// --- přehled: žáci, jejich nahrávky, moje skladby -----------------------------
 
 export async function adminPage(root: HTMLElement, me: Me): Promise<void> {
   document.title = "Přehled – Cvičení ZUŠ";
@@ -18,25 +19,28 @@ export async function adminPage(root: HTMLElement, me: Me): Promise<void> {
     await api.createDemo();
     await load();
   });
-  const students = [...o.students].sort((a, b) => a.name.localeCompare(b.name, "cs"));
-
   root.replaceChildren(
-    h("div", { class: "head" }, h("h1", {}, "Přehled"), h("div", { class: "row center" }, o.assignments.length ? null : demo, h("a", { href: "/novy", "data-link": true, class: "button primary" }, "Nový úkol"))),
+    h("h1", {}, "Přehled"),
     me.default_password ? h("p", { class: "notice" }, "Máte výchozí heslo, které může kdokoli uhodnout. ", h("a", { href: "/ucet", "data-link": true }, "Změnit heslo")) : "",
-    h("div", { class: "stats" }, stat(students.length, "žáků"), stat(o.stats.assignments, "úkolů"), stat(o.stats.submissions, "nahrávek"), stat(o.stats.week, "za 7 dní")),
-    o.to_check.length ? h("div", { class: "card" }, h("h2", {}, "Ke kontrole"), h("p", { class: "muted small" }, "Žák je vybral jako svoje nejlepší a čekají na váš komentář."), ...o.to_check.map((r) => recording(r, true))) : "",
-    h("div", { class: "card" }, h("h2", {}, "Žáci"), ...listOr(students.map(studentItem), "Zatím žádný žák. Přidejte prvního."), addStudent()),
-    h("div", { class: "card" }, h("h2", {}, "Poslední nahrávky"), ...listOr(o.recent.map((r) => recording(r, true)), "Zatím nikdo nic nenahrál.")),
-    h("div", { class: "card" }, h("h2", {}, "Úkoly"), ...listOr(o.assignments.map((a) => task(load, a)), "Zatím žádný úkol.")),
+    h("div", { class: "card" }, h("h2", {}, "Žáci"), ...(o.students.length ? o.students.map(studentItem) : [h("p", { class: "muted" }, "Zatím žádný žák. Přidejte prvního.")]), addStudent()),
+    h("div", { class: "card" }, h("h2", {}, "Poslední nahrávky"), recordingList(o.recent, { student: true, title: true }, "Zatím nikdo nic nenahrál."), o.recent.length ? null : demo),
+    piecesCard(o.pieces),
   );
   refreshWhilePending(root, o.recent, () => void load());
 }
 
-function studentItem(s: Student) {
-  const meta = `${s.username ? `jméno ${s.username}` : "bez přihlášení"} · ` + (s.n_submissions
-    ? `${recordings(s.n_submissions)} · celkem ${formatDuration(s.total_s) || "0:00"} · naposledy ${formatDate(s.last_submission_at!)}`
-    : "zatím nic nenahráno");
-  return h("div", { class: "item" }, h("div", {}, h("a", { href: `/admin/zak/${s.id}`, "data-link": true }, s.name), h("div", { class: "small muted" }, meta)));
+function studentItem(s: Overview["students"][number]) {
+  const goals = s.goals.filter((g) => g.goal);
+  const target = goals.reduce((n, g) => n + g.goal!, 0);
+  // co je u jedné skladby navíc, nenahrazuje jinou
+  const done = goals.reduce((n, g) => n + Math.min(g.goal!, g.played), 0);
+  const meta = [s.next_date && `hodina ${formatDay(s.next_date)}`, plural(s.goals.length, "úkol", "úkoly", "úkolů"), s.last_submission_at ? `hrál(a) ${formatDate(s.last_submission_at)}` : "zatím nic nenahráno"].filter(Boolean).join(" · ");
+  return h(
+    "div",
+    { class: "item" },
+    h("div", {}, h("a", { href: `/admin/zak/${s.id}`, "data-link": true }, s.name), h("div", { class: "small muted" }, meta)),
+    target ? h("span", { class: `badge ${done >= target ? "good" : ""}` }, `zahráno ${done} z ${target}`) : null,
+  );
 }
 
 function addStudent() {
@@ -56,56 +60,39 @@ function addStudent() {
   return form;
 }
 
-function task(reload: () => Promise<void>, a: Overview["assignments"][number]) {
-  const del = action(
-    "Smazat",
-    async () => {
-      await api.deleteAssignment(a.id);
-      await reload();
-    },
-    `Smazat úkol „${a.title}“ i se všemi nahrávkami (${a.n_submissions})? Nejde to vrátit.`,
-  );
-  const names = (a.students || []).map((s) => s.name).join(", ") || "nikomu nezadáno";
-  return h(
-    "div",
-    { class: "item" },
-    h("div", {}, h("a", { href: `/ucitel/${encodeURIComponent(a.teacher_token!)}`, "data-link": true }, a.title), h("div", { class: "small muted" }, `${names} · tempo ${Math.round(a.tempo_bpm)} · ${recordings(a.n_submissions)}`)),
-    del,
-  );
-}
-
 // --- jeden žák --------------------------------------------------------------
 
 export async function studentAdminPage(root: HTMLElement, id: string): Promise<void> {
-  const reload = () => void studentAdminPage(root, id);
+  const reload = () => studentAdminPage(root, id);
   const path = location.pathname;
   const d = await api.student(id);
   if (location.pathname !== path) return;
   const { student: s, submissions: subs } = d;
   document.title = `${s.name} – Cvičení ZUŠ`;
   const total = subs.reduce((sum, r) => sum + (r.duration_s || 0), 0);
+  const active = d.assignments.filter((a) => !a.ended_at);
+  const ended = d.assignments.filter((a) => a.ended_at);
+  const remove = async () => {
+    await api.deleteStudent(id);
+    go("/");
+  };
 
+  const isNew = fresh?.id === id; // nový žák: nejdřív mu poslat přihlášení
+  const creds = credentials(s);
   root.replaceChildren(
     h("a", { href: "/", "data-link": true, class: "back" }, "← Přehled"),
     h("h1", {}, s.name),
-    h("div", { class: "stats three" }, stat(subs.length, "nahrávek"), stat(formatDuration(total), "nahráno celkem"), stat(subs.length ? formatDate(subs[0].created_at) : "–", "naposledy")),
-    credentials(d.student),
-    h("div", { class: "card" }, h("h2", {}, "Zadané úkoly"), ...listOr(d.assignments.map(assigned), "Zatím žádný úkol."), assignForm(d, reload)),
-    h("div", { class: "card" }, h("h2", {}, "Nahrávky"), ...listOr(subs.map((r) => recording(r, false)), "Zatím žádná nahrávka.")),
-    h(
-      "div",
-      { class: "row end" },
-      action(
-        "Smazat žáka",
-        async () => {
-          await api.deleteStudent(id);
-          go("/");
-        },
-        `Smazat žáka ${s.name} i s jeho nahrávkami (${subs.length})? Nejde to vrátit.`,
-      ),
-    ),
+    h("div", { class: "muted" }, [d.lessons.length && `minulá hodina ${formatDay(d.lessons[0].held_at)}`, d.lessons[0]?.next_date && `příští ${formatDay(d.lessons[0].next_date)}`].filter(Boolean).join(" · ")),
+    h("div", { class: "muted small" }, subs.length ? `${plural(subs.length, "nahrávka", "nahrávky", "nahrávek")} · celkem ${formatDuration(total)}` : "Zatím nic nenahráno"),
+    isNew ? creds : "",
+    h("div", { class: "inline" }, h("a", { href: `/admin/zak/${id}/hodina`, "data-link": true, class: "button primary" }, "Zapsat hodinu")),
+    h("div", { class: "card" }, h("h2", {}, "Úkoly do příští hodiny"), ...(active.length ? active.map(assigned) : [h("p", { class: "muted" }, "Teď žádný úkol.")]), assignForm(d, reload), ended.length ? h("details", { class: "fold" }, h("summary", {}, `Ukončené úkoly (${ended.length})`), ...ended.map(assigned)) : null),
+    lessonsCard(d.lessons, reload),
+    h("div", { class: "card" }, h("h2", {}, "Nahrávky"), recordingList(subs, { title: true }, "Zatím žádná nahrávka.")),
+    isNew ? "" : creds,
+    h("div", { class: "row end" }, action("Smazat žáka", remove, `Smazat žáka ${s.name} i s jeho úkoly a nahrávkami (${subs.length})? Nejde to vrátit.`)),
   );
-  refreshWhilePending(root, subs, reload);
+  refreshWhilePending(root, subs, () => void reload());
 }
 
 /** Právě vygenerované přihlášení; server zná jen otisk hesla, takže se ukáže jen jednou. */
@@ -149,87 +136,43 @@ function credentials(s: StudentDetail["student"]) {
 }
 
 function assigned(a: StudentDetail["assignments"][number]) {
-  const meta = [levelName(a.preset), practiceText(a.per_week, a.practiced), `tempo ${Math.round(a.tempo_bpm)}`].filter(Boolean).join(" · ") + ` · ${a.n_submissions ? `${recordings(a.n_submissions)} · naposledy ${formatDate(a.last_submission_at!)}` : "zatím nenahráno"}`;
-  return h("div", { class: "item" }, h("div", {}, h("a", { href: `/ucitel/${encodeURIComponent(a.teacher_token)}`, "data-link": true }, a.title), h("div", { class: "small muted" }, meta)));
+  const meta = `${levelName(a.preset)} · tempo ${Math.round(a.tempo_bpm)} · ${a.n_submissions ? `naposledy ${formatDate(a.last_submission_at!)}` : "zatím nenahráno"}`;
+  return h("div", { class: "item" }, h("div", {}, h("a", { href: `/ucitel/${encodeURIComponent(a.teacher_token)}`, "data-link": true }, a.title), h("div", { class: "small muted" }, meta), a.ended_at ? null : goalBar(a)));
 }
 
-function assignForm(d: StudentDetail, reload: () => void) {
-  const create = h("a", { href: `/novy?zak=${d.student.id}`, "data-link": true, class: "button primary" }, "Zadat nový úkol");
-  if (!d.available.length) return h("div", { class: "inline" }, create);
-  const select = h("select", { "aria-label": "Úkol" }, ...d.available.map((a) => h("option", { value: a.id }, a.title)));
-  const form = h("form", { class: "inline" }, create, select, h("button", { type: "submit" }, "Zadat existující"));
+/** Zadání úkolu tomuhle žákovi, rovnou na jeho stránce. Stačí vybrat skladbu, zbytek je předvyplněný. */
+function assignForm(d: StudentDetail, reload: () => Promise<void>) {
+  const option = (p: { id: string; title: string }) => h("option", { value: p.id }, p.title);
+  const piece = h(
+    "select",
+    { name: "piece" },
+    d.pieces.mine.length ? h("optgroup", { label: "Moje skladby" }, ...d.pieces.mine.map(option)) : null,
+    h("optgroup", { label: "Obecná knihovna" }, ...d.pieces.library.map(option)),
+    h("option", { value: "" }, "+ Nahrát nové noty"),
+  );
+  const fresh = h("fieldset", { class: "sub", hidden: true, disabled: true }, pieceFields());
+  piece.addEventListener("change", () => (fresh.hidden = fresh.disabled = !!piece.value));
+  const err = h("div", { class: "error", role: "alert" });
+  const submit = h("button", { type: "submit", class: "primary" }, "Zadat úkol");
+  const form = h("form", {}, h("label", {}, "Skladba", piece), fresh, ...planFields(), ...ratingFields(), err, submit);
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
+    err.textContent = "";
+    submit.disabled = true;
+    const data = ratingData(form);
     try {
-      await api.assign(d.student.id, select.value);
-      reload();
+      if (!piece.value) {
+        data.set("piece", (await api.createPiece(new FormData(form))).id);
+        for (const k of ["title", "musicxml", "sample"]) data.delete(k);
+      }
+      await api.assign(d.student.id, data);
+      history.replaceState(null, "", location.pathname);
+      await reload();
     } catch (ex) {
-      alert((ex as Error).message);
+      err.textContent = (ex as Error).message;
+      submit.disabled = false;
     }
   });
-  return form;
-}
-
-// --- společné ---------------------------------------------------------------
-
-function action(label: string, run: () => Promise<void>, question?: string) {
-  const b = h("button", { type: "button", class: question ? "danger small" : "small" }, label);
-  b.addEventListener("click", async () => {
-    if (question && !confirm(question)) return;
-    b.disabled = true;
-    try {
-      await run();
-    } catch (e) {
-      b.disabled = false;
-      alert((e as Error).message);
-    }
-  });
-  return b;
-}
-
-function listOr(items: HTMLElement[], empty: string): HTMLElement[] {
-  return items.length ? items : [h("p", { class: "muted" }, empty)];
-}
-
-function stat(value: number | string, label: string) {
-  return h("div", { class: "stat" }, h("b", {}, value), h("span", { class: "small muted" }, label));
-}
-
-function refreshWhilePending(root: HTMLElement, subs: Recording[], reload: () => void) {
-  if (!subs.some((s) => s.status === "queued" || s.status === "processing")) return;
-  const shown = root.firstChild;
-  const tick = () => {
-    if (root.firstChild !== shown) return;
-    // nepřekreslovat pod rukama rozepsaný formulář
-    if (root.contains(document.activeElement) && document.activeElement!.matches("input, select, textarea")) setTimeout(tick, 3000);
-    else reload();
-  };
-  setTimeout(tick, 3000);
-}
-
-function verdict(s: Recording): [string, string] {
-  if (s.status === "failed") return ["bad", "chyba"];
-  if (s.status !== "done") return ["", "vyhodnocuje se"];
-  if (s.mismatch) return ["", "nesedí noty"];
-  if (s.measures_to_fix) return ["bad", `k opravě: ${s.measures_to_fix}`];
-  if (s.measures_warn) return ["mid", `drobnosti: ${s.measures_warn}`];
-  return ["good", "v pořádku"];
-}
-
-function recording(s: Recording, showStudent: boolean) {
-  const [cls, text] = verdict(s);
-  const facts = [formatDate(s.created_at), s.duration_s != null && `délka ${formatDuration(s.duration_s)}`, s.played_bpm != null && !s.mismatch && `tempo ${Math.round(s.played_bpm)}`].filter(Boolean).join(" · ");
-  const title = showStudent ? `${s.student_name || "Bez jména"} – ${s.title}` : s.title;
-  return h(
-    "div",
-    { class: "item" },
-    h(
-      "div",
-      {},
-      h("a", { href: `/ucitel/${encodeURIComponent(s.teacher_token)}/nahravka/${s.id}`, "data-link": true }, title),
-      h("div", { class: "small muted" }, facts),
-      h("div", { class: "small muted" }, (s.status === "failed" ? s.error : s.summary) || ""),
-    ),
-    h("div", { class: "badges" }, s.starred ? h("span", { class: "badge star" }, "★ nejlepší") : null, s.comment ? h("span", { class: "badge" }, "okomentováno") : null, h("span", { class: `badge ${cls}` }, text)),
-  );
+  // po zápisu hodiny je formulář rovnou otevřený
+  return h("details", { class: "fold", open: location.search === "?novy" }, h("summary", {}, "Zadat nový úkol"), form);
 }

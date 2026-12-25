@@ -51,13 +51,21 @@ export interface Assignment {
   thresholds: { cents_ok: number; cents_err: number; skip?: string[]; custom?: boolean };
   n_notes: number;
   created_at: string;
-  per_week: number | null;
+  goal: number | null;
+  ended_at: string | null;
   note: string | null;
   has_sample: boolean;
-  students?: { id: string; name: string }[];
-  student?: { name: string };
-  teacher_token?: string;
-  submissions?: SubmissionSummary[];
+  student: { id: string; name: string } | null;
+  played: number;
+}
+
+export interface PupilTask extends Assignment {
+  submissions: SubmissionSummary[];
+}
+
+export interface TeacherTask extends Assignment {
+  history: (Review & { held_at: string })[];
+  submissions: Recording[];
 }
 
 export interface SubmissionSummary {
@@ -82,6 +90,7 @@ export interface Recording extends SubmissionSummary {
   title: string;
   teacher_token: string;
   student_id: string | null;
+  teacher_seen: number;
   measures_to_fix: number | null;
   measures_warn: number | null;
   played_bpm: number | null;
@@ -98,32 +107,53 @@ export interface Student {
   last_submission_at: string | null;
 }
 
-export interface Overview {
-  stats: { assignments: number; submissions: number; week: number; pending: number; failed: number };
-  assignments: (Assignment & { id: string; n_submissions: number; last_submission_at: string | null })[];
-  to_check: Recording[];
-  recent: Recording[];
-  students: Student[];
+export interface Goal {
+  goal: number | null;
+  played: number;
 }
 
-interface AssignedTask {
+/** Jak úkol dopadl mezi dvěma hodinami a co s ním dál. */
+export interface Review extends Goal {
+  id: string;
+  title: string;
+  keep: boolean;
+  next_goal: number | null;
+}
+
+export interface Lesson {
+  id: string;
+  held_at: string;
+  next_date: string | null;
+  note: string;
+  private_note: string;
+  review: Review[];
+}
+
+export interface Overview {
+  recent: Recording[];
+  students: (Student & { goals: Goal[]; next_date: string | null })[];
+  pieces: Pieces;
+}
+
+interface AssignedTask extends Goal {
+  ended_at: string | null;
   title: string;
   tempo_bpm: number;
   n_submissions: number;
   last_submission_at: string | null;
-  per_week: number | null;
-  practiced: string[];
 }
 
 export interface StudentDetail {
   student: Pick<Student, "id" | "name" | "username" | "created_at">;
-  assignments: (AssignedTask & { teacher_token: string; preset: string })[];
-  available: { id: string; title: string }[];
+  assignments: (AssignedTask & { teacher_token: string; preset: string; note: string | null })[];
+  lessons: Lesson[];
+  pieces: Pieces;
   submissions: Recording[];
 }
 
 export interface PupilHome {
   name: string;
+  lesson: Pick<Lesson, "held_at" | "next_date" | "note"> | null;
   assignments: (AssignedTask & { token: string; new_comments: number })[];
 }
 
@@ -142,6 +172,13 @@ export interface Login {
 export interface Piece {
   id: string;
   title: string;
-  composer: string;
+  composer?: string | null;
   tempo_bpm: number;
+  has_sample?: boolean;
+  mine?: boolean;
+}
+
+export interface Pieces {
+  mine: Piece[];
+  library: Piece[];
 }

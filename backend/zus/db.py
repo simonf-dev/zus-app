@@ -54,6 +54,24 @@ CREATE TABLE IF NOT EXISTS account (
     is_default INTEGER NOT NULL DEFAULT 0,  -- výchozí heslo, které je vidět v repozitáři
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS piece (  -- skladby nahrané učitelem
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    musicxml_path TEXT NOT NULL,
+    tempo_bpm REAL NOT NULL,
+    sample_path TEXT,               -- ukázka, jak to má znít
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS lesson (  -- zapsaná hodina; úkoly platí od hodiny do hodiny
+    id TEXT PRIMARY KEY,
+    student_id TEXT NOT NULL REFERENCES student(id) ON DELETE CASCADE,
+    held_at TEXT NOT NULL,
+    next_date TEXT,                 -- RRRR-MM-DD
+    note TEXT NOT NULL,             -- vidí i žák
+    private_note TEXT NOT NULL,     -- jen učitel
+    review TEXT NOT NULL            -- JSON: jak dopadly úkoly od minula a co s nimi dál
+);
+CREATE INDEX IF NOT EXISTS lesson_student ON lesson(student_id, held_at);
 CREATE TABLE IF NOT EXISTS session (
     token_hash TEXT PRIMARY KEY,
     account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
@@ -69,9 +87,10 @@ ADDED = {
         ("student_id", "TEXT REFERENCES student(id) ON DELETE CASCADE"),  # starší nahrávky zůstanou bez žáka
         ("comment", "TEXT"),
         ("comment_seen", "INTEGER NOT NULL DEFAULT 1"),
+        ("teacher_seen", "INTEGER NOT NULL DEFAULT 0"),
         ("starred", "INTEGER NOT NULL DEFAULT 0"),  # žák ji vybral jako nejlepší, nejvýš jedna na úkol
     ],
-    "assignment": [("per_week", "INTEGER"), ("note", "TEXT"), ("sample_path", "TEXT")],
+    "assignment": [("goal", "INTEGER"), ("ended_at", "TEXT"), ("note", "TEXT"), ("piece_id", "TEXT REFERENCES piece(id) ON DELETE SET NULL")],
 }
 
 
@@ -86,6 +105,8 @@ class DB:
         self.path = path
         with self.conn() as c:
             c.executescript(SCHEMA)
+            if "per_week" in {r["name"] for r in c.execute("PRAGMA table_info(assignment)")}:
+                c.execute("ALTER TABLE assignment RENAME COLUMN per_week TO goal")
             for table, cols in ADDED.items():
                 have = {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}
                 for name, decl in cols:
@@ -149,54 +170,68 @@ class DB:
         return d
 
     def assignments(self) -> list[dict]:
-        rows = self.conn().execute(
-            """SELECT a.*, COUNT(s.id) AS n_submissions, MAX(s.created_at) AS last_submission_at
-               FROM assignment a LEFT JOIN submission s ON s.assignment_id = a.id
-               GROUP BY a.id ORDER BY COALESCE(MAX(s.created_at), a.created_at) DESC"""
-        ).fetchall()
-        return [{**dict(r), "thresholds": json.loads(r["thresholds"])} for r in rows]
+        return [{**dict(r), "thresholds": json.loads(r["thresholds"])} for r in self.conn().execute("SELECT * FROM assignment ORDER BY created_at")]
 
-    def set_assignment_rating(self, id: str, preset: str, thresholds: dict, per_week: int | None, note: str) -> None:
+    def update_assignment(self, id: str, **fields) -> None:
+        if "thresholds" in fields:
+            fields["thresholds"] = json.dumps(fields["thresholds"])
         with self.conn() as c:
-            c.execute("UPDATE assignment SET preset = ?, thresholds = ?, per_week = ?, note = ? WHERE id = ?", (preset, json.dumps(thresholds), per_week, note, id))
-
-    def set_sample(self, id: str, path: str | None) -> None:
-        with self.conn() as c:
-            c.execute("UPDATE assignment SET sample_path = ? WHERE id = ?", (path, id))
+            c.execute(f"UPDATE assignment SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?", (*fields.values(), id))
 
     def delete_assignment(self, id: str) -> None:
         with self.conn() as c:
             c.execute("DELETE FROM assignment WHERE id = ?", (id,))  # nahrávky smaže ON DELETE CASCADE
 
-    def stats(self) -> dict:
-        week = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat(timespec="seconds")
-        r = self.conn().execute(
-            """SELECT (SELECT COUNT(*) FROM assignment) AS assignments,
-                      COUNT(*) AS submissions,
-                      COALESCE(SUM(created_at >= ?), 0) AS week,
-                      COALESCE(SUM(status IN ('queued','processing')), 0) AS pending,
-                      COALESCE(SUM(status = 'failed'), 0) AS failed
-               FROM submission""",
-            (week,),
-        ).fetchone()
-        return dict(r)
+    # --- skladby -----------------------------------------------------------
+    def create_piece(self, id: str, title: str, musicxml_path: str, tempo_bpm: float, sample_path: str | None = None) -> None:
+        with self.conn() as c:
+            c.execute("INSERT INTO piece VALUES (?,?,?,?,?,?)", (id, title, musicxml_path, tempo_bpm, sample_path, now()))
 
-    def submission_list(self, student_id: str | None = None, limit: int = 500, to_check: bool = False) -> list[dict]:
-        """Nahrávky napříč úkoly (nebo jednoho žáka) od nejnovější, bez podrobného výsledku.
+    def pieces(self) -> list[dict]:
+        return [dict(r) for r in self.conn().execute("SELECT * FROM piece ORDER BY title")]
 
-        `to_check`: jen ty, které žák vybral jako nejlepší a učitel je ještě neokomentoval.
-        """
+    def piece(self, id: str | None) -> dict | None:
+        r = self.conn().execute("SELECT * FROM piece WHERE id = ?", (id,)).fetchone()
+        return dict(r) if r else None
+
+    def set_sample(self, id: str, path: str | None) -> None:
+        with self.conn() as c:
+            c.execute("UPDATE piece SET sample_path = ? WHERE id = ?", (path, id))
+
+    def delete_piece(self, id: str) -> None:
+        with self.conn() as c:
+            c.execute("DELETE FROM piece WHERE id = ?", (id,))  # zadané úkoly mají vlastní kopii not
+
+    # --- jednorázové převody dat ---------------------------------------------
+    def version(self) -> int:
+        return self.conn().execute("PRAGMA user_version").fetchone()[0]
+
+    def set_version(self, v: int) -> None:
+        with self.conn() as c:
+            c.execute(f"PRAGMA user_version = {int(v)}")
+
+    def split_assignment(self, old: dict, new: dict, student_id: str, paths: dict[str, str]) -> None:
+        """Přesune jednoho žáka i s nahrávkami (id -> nová cesta) z úkolu `old` do jeho kopie `new`."""
+        row = {**old, **new, "thresholds": json.dumps(old["thresholds"])}
+        with self.conn() as c:
+            c.execute(f"INSERT INTO assignment ({','.join(row)}) VALUES ({','.join('?' * len(row))})", tuple(row.values()))
+            c.execute("UPDATE assignment_student SET assignment_id = ? WHERE assignment_id = ? AND student_id = ?", (new["id"], old["id"], student_id))
+            for sid, path in paths.items():
+                c.execute("UPDATE submission SET assignment_id = ?, audio_path = ? WHERE id = ?", (new["id"], path, sid))
+
+    def submission_list(self, student_id: str | None = None, limit: int = 500) -> list[dict]:
+        """Nahrávky napříč úkoly (nebo jednoho žáka) od nejnovější, bez podrobného výsledku."""
         rows = self.conn().execute(
-            """SELECT s.id, s.created_at, s.status, s.error, s.summary, s.duration_s, s.student_id, s.comment, s.starred,
+            """SELECT s.id, s.created_at, s.status, s.error, s.summary, s.duration_s, s.student_id, s.comment, s.starred, s.teacher_seen,
                       st.name AS student_name, a.id AS assignment_id, a.title, a.teacher_token,
                       json_extract(s.result, '$.summary.measures_to_fix') AS measures_to_fix,
                       json_extract(s.result, '$.summary.measures_warn') AS measures_warn,
                       json_extract(s.result, '$.tempo.played_bpm') AS played_bpm,
                       json_extract(s.result, '$.mismatch') AS mismatch
                FROM submission s JOIN assignment a ON a.id = s.assignment_id LEFT JOIN student st ON st.id = s.student_id
-               WHERE (?1 IS NULL OR s.student_id = ?1) AND (?3 = 0 OR (s.starred = 1 AND s.comment IS NULL))
+               WHERE ?1 IS NULL OR s.student_id = ?1
                ORDER BY s.created_at DESC LIMIT ?2""",
-            (student_id, limit, int(to_check)),
+            (student_id, limit),
         ).fetchall()
         return [dict(r) for r in rows]
 
@@ -232,7 +267,7 @@ class DB:
         """Dvojice žák–úkol podle student_id, assignment_id nebo tokenu odkazu."""
         assert field in ("student_id", "assignment_id", "token")
         rows = self.conn().execute(
-            f"""SELECT p.*, st.name AS student_name, st.token AS home_token, a.title, a.tempo_bpm, a.teacher_token, a.preset, a.per_week, a.note,
+            f"""SELECT p.*, st.name AS student_name, st.token AS home_token, a.title, a.tempo_bpm, a.teacher_token, a.preset, a.goal, a.note, a.ended_at,
                        (SELECT COUNT(*) FROM submission s WHERE s.assignment_id = p.assignment_id AND s.student_id = p.student_id AND s.comment_seen = 0) AS new_comments,
                        (SELECT COUNT(*) FROM submission s WHERE s.assignment_id = p.assignment_id AND s.student_id = p.student_id) AS n_submissions,
                        (SELECT MAX(created_at) FROM submission s WHERE s.assignment_id = p.assignment_id AND s.student_id = p.student_id) AS last_submission_at
@@ -261,19 +296,42 @@ class DB:
 
     def submissions(self, assignment_id: str) -> list[dict]:
         rows = self.conn().execute(
-            """SELECT s.id, s.assignment_id, s.created_at, s.status, s.error, s.summary, s.duration_s, s.student_id, s.comment, s.comment_seen, s.starred, st.name AS student_name
+            """SELECT s.id, s.assignment_id, s.created_at, s.status, s.error, s.summary, s.duration_s, s.student_id, s.comment, s.comment_seen, s.starred, s.audio_path, st.name AS student_name
                FROM submission s LEFT JOIN student st ON st.id = s.student_id WHERE s.assignment_id = ? ORDER BY s.created_at DESC""",
             (assignment_id,),
         ).fetchall()
         return [dict(r) for r in rows]
 
-    def practice_times(self, student_id: str) -> dict[str, list[str]]:
-        """Úkol -> časy nahrávek za posledních 8 dní (pro počítadlo cvičení v týdnu)."""
-        since = (datetime.now(timezone.utc) - timedelta(days=8)).isoformat(timespec="seconds")
-        out: dict[str, list[str]] = {}
-        for r in self.conn().execute("SELECT assignment_id, created_at FROM submission WHERE student_id = ? AND created_at >= ?", (student_id, since)):
-            out.setdefault(r["assignment_id"], []).append(r["created_at"])
-        return out
+    def played(self, student_id: str) -> dict[str, int]:
+        """Úkol -> kolikrát ho žák zahrál od poslední hodiny. Nepočítá nepovedené nahrávky ani ty, kde nesedí noty."""
+        last = self.lessons(student_id)[:1]
+        rows = self.conn().execute(
+            """SELECT assignment_id, COUNT(*) AS n FROM submission WHERE student_id = ? AND created_at > ?
+               AND status != 'failed' AND COALESCE(json_extract(result, '$.mismatch'), 0) = 0 GROUP BY assignment_id""",
+            (student_id, last[0]["held_at"] if last else ""),
+        )
+        return {r["assignment_id"]: r["n"] for r in rows}
+
+    # --- hodiny ------------------------------------------------------------
+    def lessons(self, student_id: str) -> list[dict]:
+        rows = self.conn().execute("SELECT * FROM lesson WHERE student_id = ? ORDER BY held_at DESC", (student_id,))
+        return [{**dict(r), "review": json.loads(r["review"])} for r in rows]
+
+    def save_lesson(self, lesson: dict, tasks: dict[str, dict]) -> None:
+        """Zapíše hodinu a zároveň upraví úkoly (id -> změněné sloupce)."""
+        row = {**lesson, "held_at": now(), "review": json.dumps(lesson["review"], ensure_ascii=False)}
+        with self.conn() as c:
+            c.execute(f"INSERT INTO lesson ({','.join(row)}) VALUES ({','.join('?' * len(row))})", tuple(row.values()))
+            for aid, f in tasks.items():
+                c.execute("UPDATE assignment SET goal = ?, note = ?, ended_at = ? WHERE id = ?", (f["goal"], f["note"], None if f["keep"] else row["held_at"], aid))
+
+    def update_lesson(self, id: str, note: str, private_note: str, next_date: str | None) -> bool:
+        with self.conn() as c:
+            return c.execute("UPDATE lesson SET note = ?, private_note = ?, next_date = ? WHERE id = ?", (note, private_note, next_date, id)).rowcount > 0
+
+    def delete_lesson(self, id: str) -> None:
+        with self.conn() as c:
+            c.execute("DELETE FROM lesson WHERE id = ?", (id,))
 
     def set_comment(self, id: str, comment: str | None) -> None:
         with self.conn() as c:
@@ -282,6 +340,10 @@ class DB:
     def comment_seen(self, id: str) -> None:
         with self.conn() as c:
             c.execute("UPDATE submission SET comment_seen = 1 WHERE id = ? AND comment_seen = 0", (id,))
+
+    def set_teacher_seen(self, id: str, on: bool) -> None:
+        with self.conn() as c:
+            c.execute("UPDATE submission SET teacher_seen = ? WHERE id = ?", (int(on), id))
 
     def set_star(self, id: str, assignment_id: str, student_id: str, on: bool) -> None:
         with self.conn() as c:

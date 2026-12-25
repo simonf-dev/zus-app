@@ -1,113 +1,82 @@
 import { api } from "../api";
-import { formatDate, formatDuration, h, perWeekText } from "../dom";
+import { action, formatDate, formatDuration, go, formatDay, goalBar, h } from "../dom";
 import { resultView } from "../result-view";
-import { studentNames } from "./create";
+import type { TeacherTask } from "../types";
+import { reviewText } from "./lesson";
 import { planFields, ratingData, ratingFields, ratingText } from "./rating";
-import type { Assignment, SubmissionSummary } from "../types";
+import { recordingList, refreshWhilePending } from "./recordings";
 
-const STATUS_TEXT: Record<string, string> = { queued: "čeká", processing: "vyhodnocuje se", failed: "chyba" };
-
-export async function teacherPage(root: HTMLElement, token: string, submissionId?: string) {
-  const a = await api.assignment("teacher", token);
-  document.title = `${a.title} – přehled`;
-  const base = `/ucitel/${encodeURIComponent(token)}`;
-
-  if (submissionId) {
-    const back = h("a", { href: base, "data-link": true, class: "back" }, "← Všechny nahrávky");
-    const card = h("div", { class: "card" }, h("div", { class: "spinner" }));
-    root.replaceChildren(back, h("h1", {}, a.title), card, commentForm(token, submissionId, a.submissions?.find((x) => x.id === submissionId)?.comment ?? ""));
-    const [s, xml] = await Promise.all([api.submission("teacher", token, submissionId), api.score("teacher", token)]);
-    const sub = a.submissions?.find((x) => x.id === submissionId);
-    const head = h("div", { class: "muted small" }, `${sub?.student_name || "Bez jména"} · nahráno ${formatDate(s.created_at)} · délka ${formatDuration(s.duration_s)}`, s.starred ? h("div", { class: "picked" }, h("span", { class: "badge star" }, "★ žák ji vybral jako nejlepší")) : null);
-    if (s.status !== "done" || !s.result) {
-      card.replaceChildren(head, h("p", {}, s.status === "failed" ? s.error || "Analýza selhala." : "Nahrávka se ještě vyhodnocuje. Obnovte stránku za chvíli."));
-      return;
-    }
-    const body = h("div");
-    const del = h("button", { type: "button", class: "danger small" }, "Smazat nahrávku");
-    del.addEventListener("click", async () => {
-      if (!confirm("Opravdu smazat tuto nahrávku? Nejde to vrátit.")) return;
-      await api.deleteSubmission(token, submissionId);
-      history.pushState(null, "", base);
-      dispatchEvent(new PopStateEvent("popstate"));
-    });
-    card.replaceChildren(head, body, h("div", { class: "row end" }, del));
-    await resultView(body, xml, s.result, api.audioUrl("teacher", token, submissionId));
-    return;
-  }
-
-  const subs = a.submissions || [];
+/** Úkol jednoho žáka: plnění, nahrávky, nastavení. */
+export async function teacherPage(root: HTMLElement, token: string): Promise<void> {
+  const a = await api.teacherTask(token);
+  const reload = () => teacherPage(root, token);
+  const home = a.student ? `/admin/zak/${a.student.id}` : "/";
+  document.title = `${a.title} – ${a.student?.name ?? "Cvičení ZUŠ"}`;
+  const goal = a.ended_at ? h("p", { class: "muted" }, `Úkol skončil ${formatDay(a.ended_at)}.`) : goalBar(a);
+  const toggle = action(a.ended_at ? "Vrátit mezi platné" : "Ukončit úkol", async () => {
+    await api.endAssignment(token, !a.ended_at);
+    await reload();
+  });
+  const remove = async () => {
+    await api.deleteAssignment(token);
+    go(home);
+  };
   root.replaceChildren(
+    h("a", { href: home, "data-link": true, class: "back" }, `← ${a.student?.name ?? "Přehled"}`),
     h("h1", {}, a.title),
-    h("div", { class: "muted" }, `Tempo ${Math.round(a.tempo_bpm)} · ${ratingText(a)}${a.per_week ? ` · ${perWeekText(a.per_week)}` : ""}`),
-    h(
-      "div",
-      { class: "card" },
-      h("h2", {}, `Nahrávky (${subs.length})`),
-      subs.length ? table(subs, base) : h("p", { class: "muted" }, "Zatím žádná nahrávka. Žák se nahraje po přihlášení."),
-    ),
-    h("div", { class: "card" }, h("h2", {}, "Zadáno žákům"), ...studentNames(a.students)),
-    sample(root, token, a),
-    settings(root, token, a),
+    h("div", { class: "muted" }, `Tempo ${Math.round(a.tempo_bpm)} · ${ratingText(a)}`),
+    h("div", { class: "card" }, h("h2", {}, "Kolikrát zahráno"), goal ?? h("p", {}, `${a.played}× od poslední hodiny. Cíl nastavíte níže.`), ...a.history.map((x) => h("div", { class: "past small" }, h("span", { class: "muted" }, `Hodina ${formatDay(x.held_at)}`), h("span", {}, reviewText(x))))),
+    h("div", { class: "card" }, h("h2", {}, "Nahrávky"), recordingList(a.submissions, {}, "Zatím žádná nahrávka.")),
+    settings(token, a, reload),
+    h("div", { class: "row end" }, toggle, action("Smazat úkol", remove, `Smazat úkol „${a.title}“ i s nahrávkami (${a.submissions.length})? Nejde to vrátit.`)),
   );
-  if (subs.some((s) => s.status === "queued" || s.status === "processing")) {
-    const shown = root.firstChild;
-    const tick = () => {
-      if (root.firstChild !== shown) return;
-      if (root.contains(document.activeElement) && document.activeElement!.matches("input, select, textarea")) setTimeout(tick, 3000);
-      else void teacherPage(root, token);
-    };
-    setTimeout(tick, 3000);
-  }
+  refreshWhilePending(root, a.submissions, () => void reload());
 }
 
-function settings(root: HTMLElement, token: string, a: Assignment) {
+/** Jedna nahrávka: výsledek a komentář. */
+export async function recordingPage(root: HTMLElement, token: string, id: string): Promise<void> {
+  const [a, s, xml] = await Promise.all([api.teacherTask(token), api.submission("teacher", token, id), api.score("teacher", token)]);
+  document.title = `${a.title} – nahrávka`;
+  const base = `/ucitel/${encodeURIComponent(token)}`;
+  void api.viewed(token, id, true).catch(() => {});
+  const body = h("div");
+  const head = h(
+    "div",
+    { class: "muted small" },
+    `${a.student?.name ?? "Bez jména"} · nahráno ${formatDate(s.created_at)} · délka ${formatDuration(s.duration_s)}`,
+    s.starred ? h("div", { class: "picked" }, h("span", { class: "badge star" }, "★ žák ji vybral")) : null,
+  );
+  const remove = async () => {
+    await api.deleteSubmission(token, id);
+    go(base);
+  };
+  root.replaceChildren(
+    h("a", { href: base, "data-link": true, class: "back" }, "← Úkol a všechny nahrávky"),
+    h("h1", {}, a.title),
+    h("div", { class: "card" }, head, body, h("div", { class: "row end" }, action("Smazat nahrávku", remove, "Opravdu smazat tuto nahrávku? Nejde to vrátit."))),
+    commentForm(token, id, s.comment ?? ""),
+  );
+  if (s.status === "done" && s.result) await resultView(body, xml, s.result, api.audioUrl("teacher", token, id));
+  else body.append(h("p", {}, s.status === "failed" ? s.error || "Analýza selhala." : "Nahrávka se ještě vyhodnocuje. Obnovte stránku za chvíli."));
+}
+
+function settings(token: string, a: TeacherTask, reload: () => Promise<void>) {
   const save = h("button", { type: "submit", class: "primary" }, "Uložit");
   const err = h("div", { class: "error", role: "alert" });
-  const form = h("form", { class: "card" }, h("h2", {}, "Nastavení úkolu"), ...planFields(a), ...ratingFields(a), h("p", { class: "muted small" }, "Když změníte přísnost, nahrávky se samy přehodnotí."), err, save);
+  const form = h("form", {}, ...planFields(a), ...ratingFields(a), h("p", { class: "muted small" }, "Když změníte přísnost nebo tempo, nahrávky se samy přehodnotí."), err, save);
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     save.disabled = true;
     try {
       await api.setRating(token, ratingData(form));
-      await teacherPage(root, token);
+      await reload();
       window.scrollTo(0, 0);
     } catch (ex) {
       err.textContent = (ex as Error).message;
       save.disabled = false;
     }
   });
-  return form;
-}
-
-function sample(root: HTMLElement, token: string, a: Assignment) {
-  const err = h("div", { class: "error", role: "alert" });
-  const file = h("input", { type: "file", accept: "audio/*", required: true, "aria-label": "Zvukový soubor" });
-  const send = h("button", { type: "submit" }, a.has_sample ? "Nahradit" : "Nahrát ukázku");
-  const run = async (what: () => Promise<unknown>) => {
-    send.disabled = true;
-    try {
-      await what();
-      await teacherPage(root, token);
-    } catch (ex) {
-      err.textContent = (ex as Error).message;
-      send.disabled = false;
-    }
-  };
-  const form = h("form", { class: "inline" }, file, send, err);
-  form.addEventListener("submit", (e) => {
-    e.preventDefault();
-    void run(() => api.setSample(token, file.files![0]));
-  });
-  const del = h("button", { type: "button", class: "danger small" }, "Smazat ukázku");
-  del.addEventListener("click", () => confirm("Smazat ukázku?") && void run(() => api.deleteSample(token)));
-  return h(
-    "div",
-    { class: "card" },
-    h("h2", {}, "Ukázka, jak to má znít"),
-    ...(a.has_sample ? [h("audio", { controls: true, preload: "metadata", src: `${api.sampleUrl("teacher", token)}?${Date.now()}`, class: "player" }), del] : [h("p", { class: "muted" }, "Žák si ji pustí před hraním. Stačí nahrávka z mobilu.")]),
-    form,
-  );
+  return h("div", { class: "card" }, h("h2", {}, "Nastavení úkolu"), a.student ? h("p", { class: "muted small" }, `Platí jen pro žáka ${a.student.name}.`) : null, form);
 }
 
 function commentForm(token: string, id: string, comment: string) {
@@ -125,26 +94,4 @@ function commentForm(token: string, id: string, comment: string) {
     }
   });
   return form;
-}
-
-function table(subs: SubmissionSummary[], base: string) {
-  return h(
-    "table",
-    { class: "subs" },
-    h("thead", {}, h("tr", {}, h("th", {}, "Žák"), h("th", {}, "Kdy"), h("th", {}, "Délka"), h("th", {}, "Souhrn"))),
-    h(
-      "tbody",
-      {},
-      ...subs.map((s) =>
-        h(
-          "tr",
-          {},
-          h("td", {}, s.student_name || "Bez jména"),
-          h("td", {}, h("a", { href: `${base}/nahravka/${s.id}`, "data-link": true }, formatDate(s.created_at)), s.starred ? h("span", { class: "star-mark", title: "Žák ji vybral jako nejlepší" }, " ★") : null),
-          h("td", {}, formatDuration(s.duration_s)),
-          h("td", {}, s.status === "done" ? `${s.summary || ""}${s.comment ? " · okomentováno" : ""}` : h("span", { class: s.status === "failed" ? "error" : "muted" }, STATUS_TEXT[s.status] || s.status)),
-        ),
-      ),
-    ),
-  );
 }

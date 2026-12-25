@@ -66,14 +66,19 @@ Heslo je vidět v tomhle repozitáři, takže ho před skutečným provozem změ
 
 Obrazovky:
 
-- `/` = podle účtu přehled učitele (co čeká na kontrolu, žáci, poslední nahrávky, úkoly), nebo úkoly žáka
-  s doporučením, jak často hrát, a upozorněním na nový komentář.
-- `/admin/zak/<id>` = žák z pohledu učitele: přihlašovací údaje (vygenerovat, poslat), zadané úkoly, nahrávky.
-- `/novy` = nový úkol: skladba z knihovny (`backend/library/`, jen volná díla) nebo vlastní soubor, ukázka
-  od učitele, přísnost, jak často hrát, vzkaz a žáci, kterým se zadá.
-- `/ucitel/<token>` = jeden úkol: nahrávky, ukázka, nastavení. V detailu nahrávky píše učitel komentář.
-- `/zak/<token>` = jeden úkol jednoho žáka: vzkaz a ukázka, nahrání, výsledek, vlastní nahrávky; jednu může
-  vybrat jako nejlepší. Žák neuvidí úkoly ani nahrávky ostatních.
+Úkol patří vždy jednomu žákovi (má vlastní kopii not, tempo, přísnost, cíl i vzkaz) a platí od hodiny
+do hodiny: počítá se, kolikrát ho žák od poslední zapsané hodiny nahrál.
+
+- `/` = učitel: žáci (plnění, příští hodina), poslední nahrávky s filtrem (neviděné, vybrané žákem, nevybrané),
+  moje skladby a obecná knihovna (`backend/library/`, jen volná díla).
+  Žák: poznámky z hodiny a úkoly do té příští.
+- `/admin/zak/<id>` = žák: platné a ukončené úkoly, zadání nového, průběh hodin, nahrávky, přihlášení.
+- `/admin/zak/<id>/hodina` = zápis hodiny: co z úkolů platí dál a co končí, nové cíle, poznámky (pro žáka i soukromé).
+- `/ucitel/<token>` = jeden úkol jednoho žáka: plnění po hodinách, nahrávky, nastavení.
+  V detailu nahrávky píše učitel komentář.
+- `/skladba/<id>` = noty skladby a ukázka, jak to má znít (jen u vlastních skladeb).
+- `/zak/<token>` = úkol z pohledu žáka: cíl, vzkaz a ukázka, nahrání, výsledek, vlastní nahrávky; jednu může
+  vybrat jako nejlepší.
 - `/ucet` = změna hesla, odhlášení.
 
 Hesla jsou uložená jako scrypt, přihlášení drží cookie. Po 10 špatných pokusech z jedné adresy se

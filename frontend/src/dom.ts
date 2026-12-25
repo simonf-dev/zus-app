@@ -1,3 +1,5 @@
+import type { Goal } from "./types";
+
 type Child = Node | string | number | null | undefined | false;
 type Attrs = Record<string, string | number | boolean | EventListener | null | undefined>;
 
@@ -42,17 +44,23 @@ export function go(path: string) {
   window.scrollTo(0, 0);
 }
 
-/** „hrát 5 dní v týdnu · tento týden 2 z 5“; počítají se dny s nahrávkou od pondělí. */
-export function practiceText(perWeek: number | null, practiced: string[]): string {
-  if (!perWeek) return "";
-  const monday = new Date();
-  monday.setHours(0, 0, 0, 0);
-  monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
-  const days = new Set(practiced.map((x) => new Date(x)).filter((d) => d >= monday).map((d) => d.toDateString())).size;
-  return `${perWeekText(perWeek)} · tento týden ${days} z ${perWeek}`;
+/** Cíl do příští hodiny a jeho plnění: text a proužek. */
+export function goalBar(g: Goal): HTMLElement | null {
+  if (!g.goal) return null;
+  const left = g.goal - g.played;
+  return h(
+    "div",
+    { class: `goal ${left <= 0 ? "done" : ""}` },
+    h("div", {}, h("b", {}, `Zahráno ${g.played} z ${g.goal}`), left > 0 ? ` · zbývá ${left}×` : " · splněno"),
+    h("div", { class: "bar" }, h("i", { style: `width:${Math.min(100, (100 * g.played) / g.goal)}%` })),
+  );
 }
 
-export const perWeekText = (n: number) => (n === 7 ? "hrát každý den" : `hrát ${plural(n, "den", "dny", "dní")} v týdnu`);
+/** Datum bez času; bere RRRR-MM-DD i celé ISO. */
+export function formatDay(iso: string): string {
+  const d = iso.length === 10 ? new Date(`${iso}T12:00`) : new Date(iso);
+  return d.toLocaleDateString("cs-CZ", { weekday: "short", day: "numeric", month: "numeric" });
+}
 
 export async function copyText(text: string, btn: HTMLButtonElement) {
   try {
@@ -63,4 +71,20 @@ export async function copyText(text: string, btn: HTMLButtonElement) {
   } catch {
     window.prompt("Zkopírujte text:", text);
   }
+}
+
+/** Tlačítko, které něco provede; s otázkou se nejdřív zeptá. */
+export function action(label: string, run: () => Promise<void>, question?: string) {
+  const b = h("button", { type: "button", class: question ? "danger small" : "small" }, label);
+  b.addEventListener("click", async () => {
+    if (question && !confirm(question)) return;
+    b.disabled = true;
+    try {
+      await run();
+    } catch (e) {
+      b.disabled = false;
+      alert((e as Error).message);
+    }
+  });
+  return b;
 }

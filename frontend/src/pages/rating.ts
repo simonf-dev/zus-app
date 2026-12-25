@@ -45,19 +45,18 @@ export function ratingFields(a?: Assignment): HTMLElement[] {
   ];
 }
 
-/** Doporučení žákovi: jak často hrát a vzkaz. */
+/** Zadání pro žáka: kolikrát hrát, vzkaz a tempo. */
 export function planFields(a?: Assignment): HTMLElement[] {
-  const days = h("select", { name: "per_week" }, ...["Neurčeno", "1 den v týdnu", "2 dny v týdnu", "3 dny v týdnu", "4 dny v týdnu", "5 dní v týdnu", "6 dní v týdnu", "Každý den"].map((l, i) => h("option", { value: i, selected: i === (a?.per_week ?? 0) }, l)));
   return [
-    h("label", {}, "Jak často hrát", days),
+    h("label", {}, "Kolikrát zahrát do příští hodiny", h("input", { type: "number", name: "goal", min: 0, max: 50, step: 1, inputmode: "numeric", placeholder: "neurčeno", value: a ? (a.goal ?? "") : 5 })),
     h("label", {}, "Vzkaz k úkolu", h("textarea", { name: "note", rows: 3, maxlength: 1000, placeholder: "Na co si dát pozor, jak cvičit…" }, a?.note ?? "")),
+    h("label", {}, "Tempo (dob za minutu)", h("input", { type: "number", name: "tempo_bpm", min: 20, max: 300, step: "any", inputmode: "decimal", placeholder: "podle not", value: a?.tempo_bpm ?? "" })),
   ];
 }
 
 export function ratingData(form: HTMLFormElement): FormData {
   const fd = new FormData(form);
-  for (const k of ["tempo_bpm", "cents_ok", "cents_err", "library"]) if (!fd.get(k)) fd.delete(k);
-  if (fd.get("library")) fd.delete("musicxml");
+  for (const k of ["tempo_bpm", "cents_ok", "cents_err", "goal"]) if (!fd.get(k)) fd.delete(k);
   form.querySelectorAll<HTMLInputElement>("[data-check]").forEach((c) => c.checked || fd.append("skip", c.dataset.check!));
   return fd;
 }

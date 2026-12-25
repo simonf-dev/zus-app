@@ -1,4 +1,4 @@
-import type { Assignment, Login, Me, Overview, Piece, PupilHome, StudentDetail, Submission } from "./types";
+import type { Login, Me, Overview, Piece, PupilHome, PupilTask, StudentDetail, Submission, TeacherTask } from "./types";
 
 export type Role = "student" | "teacher";
 
@@ -32,6 +32,14 @@ function call<T = { ok: boolean }>(path: string, method = "GET", data?: Record<s
 const admin = <T = { ok: boolean }>(path: string, method?: string, data?: Record<string, string>) => call<T>("/admin" + path, method, data);
 const task = (role: Role, token: string, path = "") => `/${role}/${encodeURIComponent(token)}${path}`;
 
+const json = (url: string, body: object) => req<{ ok: boolean }>(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+async function text(url: string): Promise<string> {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error("Noty se nepodařilo načíst.");
+  return r.text();
+}
+
 export const api = {
   me: () => call<Me>("/me"),
   login: (username: string, password: string) => call<Me>("/login", "POST", { username, password }),
@@ -39,32 +47,37 @@ export const api = {
   changePassword: (old: string, next: string) => call("/me/password", "POST", { old, new: next }),
   overview: () => admin<Overview>("/overview"),
   createDemo: () => admin("/demo", "POST"),
-  deleteAssignment: (id: string) => admin(`/assignments/${id}`, "DELETE"),
   createStudent: (name: string) => admin<{ id: string; login: Login }>("/students", "POST", { name }),
   newLogin: (id: string) => admin<Login>(`/students/${id}/login`, "POST"),
   student: (id: string) => admin<StudentDetail>(`/students/${id}`),
   deleteStudent: (id: string) => admin(`/students/${id}`, "DELETE"),
-  assign: (studentId: string, assignmentId: string) => admin(`/students/${studentId}/assignments`, "POST", { assignment_id: assignmentId }),
-  library: () => req<Piece[]>("/api/library"),
-  createAssignment: (form: FormData) => req<Assignment>("/api/assignments", { method: "POST", body: form }),
-  setRating: (token: string, form: FormData) => req<{ requeued: number }>(`/api/teacher/${encodeURIComponent(token)}/settings`, { method: "POST", body: form }),
-  home: () => call<PupilHome>("/home"),
-  setSample: (token: string, file: File) => {
+  assign: (studentId: string, body: FormData) => req<{ teacher_token: string }>(`/api/admin/students/${studentId}/assignments`, { method: "POST", body }),
+  deleteAssignment: (token: string) => call(task("teacher", token), "DELETE"),
+  endAssignment: (token: string, on: boolean) => call(task("teacher", token, "/ended"), "POST", { on: String(on) }),
+  createLesson: (studentId: string, body: object) => json(`/api/admin/students/${studentId}/lessons`, body),
+  editLesson: (id: string, body: object) => json(`/api/admin/lessons/${id}`, body),
+  deleteLesson: (id: string) => admin(`/lessons/${id}`, "DELETE"),
+  piece: (id: string) => call<Piece>(`/pieces/${id}`),
+  createPiece: (body: FormData) => req<{ id: string }>("/api/pieces", { method: "POST", body }),
+  deletePiece: (id: string) => call(`/pieces/${id}`, "DELETE"),
+  pieceScore: (id: string) => text(`/api/pieces/${id}/score`),
+  pieceSampleUrl: (id: string) => `/api/pieces/${id}/sample`,
+  setSample: (id: string, file: File) => {
     const body = new FormData();
     body.append("audio", file);
-    return req<{ ok: boolean }>("/api" + task("teacher", token, "/sample"), { method: "POST", body });
+    return req<{ ok: boolean }>(`/api/pieces/${id}/sample`, { method: "POST", body });
   },
-  deleteSample: (token: string) => call(task("teacher", token, "/sample"), "DELETE"),
+  deleteSample: (id: string) => call(`/pieces/${id}/sample`, "DELETE"),
+  setRating: (token: string, form: FormData) => req<{ requeued: number }>(`/api/teacher/${encodeURIComponent(token)}/settings`, { method: "POST", body: form }),
+  home: () => call<PupilHome>("/home"),
   sampleUrl: (role: Role, token: string) => "/api" + task(role, token, "/sample"),
   comment: (token: string, id: string, text: string) => call(task("teacher", token, `/submissions/${id}/comment`), "POST", { text }),
+  viewed: (token: string, id: string, on: boolean) => call(task("teacher", token, `/submissions/${id}/viewed`), "POST", { on: String(on) }),
   star: (token: string, id: string, on: boolean) => call(task("student", token, `/submissions/${id}/star`), "POST", { on: String(on) }),
   commentSeen: (token: string, id: string) => call(task("student", token, `/submissions/${id}/seen`), "POST"),
-  assignment: (role: Role, token: string) => req<Assignment>(`/api/${role}/${encodeURIComponent(token)}`),
-  score: async (role: Role, token: string) => {
-    const r = await fetch(`/api/${role}/${encodeURIComponent(token)}/score`);
-    if (!r.ok) throw new Error("Noty se nepodařilo načíst.");
-    return r.text();
-  },
+  teacherTask: (token: string) => call<TeacherTask>(task("teacher", token)),
+  pupilTask: (token: string) => call<PupilTask>(task("student", token)),
+  score: (role: Role, token: string) => text("/api" + task(role, token, "/score")),
   submission: (role: Role, token: string, id: string) => req<Submission>(`/api/${role}/${encodeURIComponent(token)}/submissions/${id}`),
   audioUrl: (role: Role, token: string, id: string) => `/api/${role}/${encodeURIComponent(token)}/submissions/${id}/audio`,
   deleteSubmission: (token: string, id: string) => req<{ ok: boolean }>(`/api/teacher/${encodeURIComponent(token)}/submissions/${id}`, { method: "DELETE" }),

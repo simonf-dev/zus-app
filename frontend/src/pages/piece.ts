@@ -1,0 +1,103 @@
+import { api } from "../api";
+import { action, go, h } from "../dom";
+import { plainScore } from "../result-view";
+import type { Piece, Pieces } from "../types";
+
+/** Pole pro nové noty; stejná v přehledu i při zadávání úkolu. */
+export function pieceFields() {
+  const file = h("input", { type: "file", name: "musicxml", required: true, accept: ".musicxml,.xml,.mxl,application/vnd.recordare.musicxml+xml" });
+  const title = h("input", { name: "title", required: true, maxlength: 200, placeholder: "Wohlfahrt op. 45 č. 1" });
+  const sample = h("input", { type: "file", name: "sample", accept: "audio/*" });
+  return h("div", {}, h("label", {}, "Název skladby", title), h("label", {}, "Noty (MusicXML: .musicxml, .xml nebo .mxl)", file), h("label", {}, "Ukázka, jak to má znít (nepovinné, zvuk)", sample));
+}
+
+/** Karta v přehledu: moje skladby, přidání a obecná knihovna. */
+export function piecesCard(p: Pieces) {
+  const err = h("div", { class: "error", role: "alert" });
+  const submit = h("button", { type: "submit", class: "primary" }, "Uložit skladbu");
+  const form = h("form", {}, pieceFields(), err, submit);
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    err.textContent = "";
+    submit.disabled = true;
+    try {
+      const { id } = await api.createPiece(new FormData(form));
+      go(`/skladba/${id}`);
+    } catch (ex) {
+      err.textContent = (ex as Error).message;
+      submit.disabled = false;
+    }
+  });
+  return h(
+    "div",
+    { class: "card" },
+    h("h2", {}, "Moje skladby"),
+    ...(p.mine.length ? p.mine.map(item) : [h("p", { class: "muted" }, "Zatím žádná vlastní skladba.")]),
+    h("details", { class: "fold" }, h("summary", {}, "Přidat skladbu"), form),
+    h("details", { class: "fold" }, h("summary", {}, `Obecná knihovna (${p.library.length})`), ...p.library.map(item)),
+  );
+}
+
+function item(p: Piece) {
+  const meta = [p.composer, `tempo ${Math.round(p.tempo_bpm)}`, p.has_sample && "s ukázkou"].filter(Boolean).join(" · ");
+  return h("div", { class: "item" }, h("div", {}, h("a", { href: `/skladba/${p.id}`, "data-link": true }, p.title), h("div", { class: "small muted" }, meta)));
+}
+
+export async function piecePage(root: HTMLElement, id: string) {
+  const [p, xml] = await Promise.all([api.piece(id), api.pieceScore(id)]);
+  document.title = `${p.title} – Cvičení ZUŠ`;
+  const score = h("div", { class: "score" });
+  root.replaceChildren(
+    h("a", { href: "/", "data-link": true, class: "back" }, "← Přehled"),
+    h("h1", {}, p.title),
+    h("div", { class: "muted" }, [p.composer, `tempo ${Math.round(p.tempo_bpm)}`].filter(Boolean).join(" · ")),
+    p.mine ? sampleCard(root, p) : "",
+    score,
+    p.mine
+      ? h(
+          "div",
+          { class: "row end" },
+          action(
+            "Smazat skladbu",
+            async () => {
+              await api.deletePiece(id);
+              go("/");
+            },
+            `Smazat skladbu „${p.title}“? Už zadané úkoly žákům zůstanou, jen bez zvukové ukázky.`,
+          ),
+        )
+      : "",
+  );
+  await plainScore(score, xml);
+}
+
+function sampleCard(root: HTMLElement, p: Piece) {
+  const err = h("div", { class: "error", role: "alert" });
+  const file = h("input", { type: "file", accept: "audio/*", required: true, "aria-label": "Zvukový soubor" });
+  const send = h("button", { type: "submit" }, p.has_sample ? "Nahradit" : "Nahrát ukázku");
+  const form = h("form", { class: "inline" }, file, send, err);
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    send.disabled = true;
+    try {
+      await api.setSample(p.id, file.files![0]);
+      await piecePage(root, p.id);
+    } catch (ex) {
+      err.textContent = (ex as Error).message;
+      send.disabled = false;
+    }
+  });
+  const remove = async () => {
+    await api.deleteSample(p.id);
+    await piecePage(root, p.id);
+  };
+  return h(
+    "div",
+    { class: "card" },
+    h("h2", {}, "Ukázka, jak to má znít"),
+    ...(p.has_sample
+      ? [h("audio", { controls: true, preload: "metadata", src: `${api.pieceSampleUrl(p.id)}?${Date.now()}`, class: "player" }), action("Smazat ukázku", remove, "Smazat ukázku?")]
+      : [h("p", { class: "muted" }, "Žák si ji pustí u úkolu před hraním. Stačí nahrávka z mobilu.")]),
+    form,
+  );
+}

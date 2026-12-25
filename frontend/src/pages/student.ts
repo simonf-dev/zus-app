@@ -1,5 +1,5 @@
 import { api, waitForResult } from "../api";
-import { formatDate, formatDuration, h, perWeekText } from "../dom";
+import { formatDate, formatDuration, goalBar, h } from "../dom";
 import { countIn, extFor, Recorder, TuningFork } from "../recorder";
 import { plainScore, resultView } from "../result-view";
 import { levelName } from "./rating";
@@ -8,10 +8,11 @@ import type { Assignment, SubmissionSummary } from "../types";
 const comment = (text: string) => h("blockquote", { class: "comment" }, h("b", {}, "Učitel: "), text);
 
 export async function studentPage(root: HTMLElement, token: string) {
-  const [a, xml] = await Promise.all([api.assignment("student", token), api.score("student", token)]);
+  const [a, xml] = await Promise.all([api.pupilTask(token), api.score("student", token)]);
   document.title = `${a.title} – cvičení`;
-  let subs = a.submissions || [];
+  let subs = a.submissions;
 
+  const goalBox = h("div", {}, a.ended_at ? null : goalBar(a));
   const scoreBox = h("div", { class: "score" });
   const status = h("div", { class: "rec-status", "aria-live": "polite" });
   const levelBar = h("div", { class: "level" }, h("i"));
@@ -34,7 +35,8 @@ export async function studentPage(root: HTMLElement, token: string) {
   root.replaceChildren(
     h("a", { href: "/", "data-link": true, class: "back" }, "← Moje úkoly"),
     h("h1", {}, a.title),
-    h("div", { class: "muted" }, `Tempo ${Math.round(a.tempo_bpm)} · přísnost: ${levelName(a.preset)}${a.per_week ? ` · ${perWeekText(a.per_week)}` : ""}`),
+    h("div", { class: "muted" }, `Tempo ${Math.round(a.tempo_bpm)} · přísnost: ${levelName(a.preset)}`),
+    goalBox,
     fromTeacher(a, token),
     h(
       "div",
@@ -173,6 +175,8 @@ export async function studentPage(root: HTMLElement, token: string) {
         renderHistory();
         status.textContent = "";
         await showResult(id);
+        const fresh = await api.pupilTask(token); // započítané zahrání
+        goalBox.replaceChildren((!fresh.ended_at && goalBar(fresh)) || "");
       } catch (e) {
         status.textContent = (e as Error).message;
       } finally {

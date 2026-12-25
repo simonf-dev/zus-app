@@ -83,19 +83,22 @@ def test_api_flow(tmp_path, monkeypatch):
         def login(username, password):
             return c.post("/api/login", data={"username": username, "password": password})
 
-        def create(**kw):
+        def create_piece():
             with open(os.path.join(SCORES, "valcik_amoll.musicxml"), "rb") as f:
-                return c.post("/api/assignments", files={"musicxml": ("v.musicxml", f)}, **kw)
+                return c.post("/api/pieces", data={"title": "Valčík"}, files={"musicxml": ("v.musicxml", f)})
+
+        def assign(student, **data):
+            return c.post(f"/api/admin/students/{student}/assignments", data=data)
 
         # bez přihlášení nic
-        assert create(data={"title": "Valčík"}).status_code == 401
-        for method, url in [("GET", "/overview"), ("POST", "/students"), ("GET", "/students/x"), ("DELETE", "/students/x"), ("POST", "/students/x/assignments"), ("POST", "/demo"), ("DELETE", "/assignments/x")]:
+        assert create_piece().status_code == 401
+        for method, url in [("GET", "/overview"), ("POST", "/students"), ("GET", "/students/x"), ("DELETE", "/students/x"), ("POST", "/students/x/assignments"), ("POST", "/demo")]:
             assert c.request(method, "/api/admin" + url).status_code == 401, url
         assert login("admin", "spatne").status_code == 401 and login("nikdo", "zus").status_code == 401
         # výchozí žák: vlastní stránka ano, správa ne
         assert login("Žák", "zus").json()["role"] == "student"
         assert c.get("/api/home").json()["name"] == "Matěj (ukázka)"
-        assert c.get("/api/admin/overview").status_code == 403 and create(data={"title": "x"}).status_code == 403
+        assert c.get("/api/admin/overview").status_code == 403 and create_piece().status_code == 403
         c.post("/api/logout")
         assert c.get("/api/me").status_code == 401
         assert login("admin", "zus").json() == {"username": "admin", "role": "teacher", "name": None, "default_password": True}
@@ -104,26 +107,25 @@ def test_api_flow(tmp_path, monkeypatch):
         eva_login, jan_login = eva["login"], jan["login"]
         eva, jan = eva["id"], jan["id"]
         assert c.post("/api/admin/students", data={"name": " Eva "}).status_code == 400
-        r = create(data={"title": "Valčík", "preset": "advanced", "students": [eva], "per_week": 5, "note": " Pomalu. "})
-        assert r.status_code == 200, r.text
-        a = r.json()
-        assert a["beats_per_measure"] == 3 and a["tempo_bpm"] == 96
-        tt = a["teacher_token"]
-        assert [s["name"] for s in a["students"]] == ["Eva"]
-        # knihovna skladeb
-        lib = c.get("/api/library").json()
-        for p in lib:
-            r = c.post("/api/assignments", data={"title": p["title"], "library": p["id"]})
-            assert r.status_code == 200 and r.json()["tempo_bpm"] == p["tempo_bpm"], r.text
-        for bad in ({"title": "x"}, {"title": "x", "library": "../demo/valcik"}):
-            assert c.post("/api/assignments", data=bad).status_code == 400
-        for x in c.get("/api/admin/overview").json()["assignments"]:
-            if x["teacher_token"] != tt:
-                c.delete(f"/api/admin/assignments/{x['id']}")
-        # dodatečné zadání dalšímu žákovi
-        d = c.get(f"/api/admin/students/{jan}").json()
-        assert d["assignments"] == [] and len(d["available"]) == 1
-        assert c.post(f"/api/admin/students/{jan}/assignments", data={"assignment_id": d["available"][0]["id"]}).json()["ok"]
+        # knihovna skladeb: obecná a moje
+        lib = c.get("/api/pieces").json()
+        assert lib["mine"] == [] and lib["library"]
+        for p in lib["library"]:
+            tt = assign(jan, piece=p["id"]).json()["teacher_token"]
+            assert c.get(f"/api/teacher/{tt}").json()["tempo_bpm"] == p["tempo_bpm"]
+            assert c.delete(f"/api/teacher/{tt}").json()["ok"]
+        assert c.post("/api/pieces", data={"title": "x"}, files={"musicxml": ("x.xml", b"x" * 50)}).status_code == 400
+        pid = create_piece().json()["id"]
+        assert c.get(f"/api/pieces/{pid}/score").status_code == 200
+        assert c.delete(f"/api/pieces/{lib['library'][0]['id']}").status_code == 400
+        # stejná skladba, každý žák svoje nastavení
+        assert assign(eva, piece="../x").status_code == 404 and assign(eva, piece=pid, tempo_bpm=1).status_code == 400
+        tt = assign(eva, piece=pid, preset="advanced", goal=5, note=" Pomalu. ").json()["teacher_token"]
+        jan_tt = assign(jan, piece=pid, preset="relaxed", tempo_bpm=70).json()["teacher_token"]
+        a, b = (c.get(f"/api/teacher/{t}").json() for t in (tt, jan_tt))
+        assert (a["student"]["name"], a["title"], a["preset"], a["tempo_bpm"], a["beats_per_measure"]) == ("Eva", "Valčík", "advanced", 96, 3)
+        assert (b["student"]["name"], b["preset"], b["tempo_bpm"], b["goal"]) == ("Jan", "relaxed", 70, None)
+
         def as_user(creds):
             assert login(creds["username"], creds["password"]).status_code == 200
 
@@ -131,18 +133,18 @@ def test_api_flow(tmp_path, monkeypatch):
             as_user({"username": "admin", "password": "zus"})
 
         # ukázka od učitele
-        assert c.post(f"/api/teacher/{tt}/sample", files={"audio": ("x.wav", b"x" * 2000)}).status_code == 400
+        assert c.post(f"/api/pieces/{pid}/sample", files={"audio": ("x.wav", b"x" * 2000)}).status_code == 400
         with open(os.path.join(RECS, "03_cisty_valcik.wav"), "rb") as f:
-            assert c.post(f"/api/teacher/{tt}/sample", files={"audio": ("u.wav", f)}).status_code == 200
+            assert c.post(f"/api/pieces/{pid}/sample", files={"audio": ("u.wav", f)}).status_code == 200
 
         as_user(jan_login)
         other = c.get("/api/home").json()["assignments"][0]["token"]
         as_user(eva_login)
         [task] = c.get("/api/home").json()["assignments"]
         st = task["token"]
-        assert (task["per_week"], task["practiced"], task["new_comments"]) == (5, [], 0)
+        assert (task["goal"], task["played"], task["new_comments"]) == (5, 0, 0)
         pub = c.get(f"/api/student/{st}").json()
-        assert "teacher_token" not in pub and "students" not in pub and pub["student"]["name"] == "Eva"
+        assert "teacher_token" not in pub and pub["student"]["name"] == "Eva"
         assert pub["note"] == "Pomalu." and pub["has_sample"]
         assert c.get(f"/api/student/{st}/sample").headers["content-type"] == "audio/mp4"
         assert c.get(f"/api/teacher/{tt}").status_code == 403 and c.get(f"/api/teacher/{tt}/score").status_code == 404
@@ -157,7 +159,8 @@ def test_api_flow(tmp_path, monkeypatch):
         assert s["status"] == "done", s
         assert s["result"]["summary"]["measures_to_fix"] == 0
         assert [x["id"] for x in c.get(f"/api/student/{st}").json()["submissions"]] == [sid]
-        assert len(c.get("/api/home").json()["assignments"][0]["practiced"]) == 1
+        assert "audio_path" not in c.get(f"/api/student/{st}").json()["submissions"][0]
+        assert c.get("/api/home").json()["assignments"][0]["played"] == 1
         assert c.post(f"/api/student/{st}/submissions/{sid}/star", data={"on": "true"}).status_code == 200
         assert c.post(f"/api/teacher/{tt}/submissions/{sid}/comment", data={"text": "x"}).status_code == 403
         # druhý žák se k nahrávce nedostane
@@ -170,10 +173,12 @@ def test_api_flow(tmp_path, monkeypatch):
         assert c.get(f"/api/student/xxx/submissions/{sid}").status_code == 404
         as_teacher()
         assert c.get(f"/api/teacher/{tt}").json()["submissions"][0]["student_name"] == "Eva"
-        # vybraná nahrávka čeká na komentář, žák ho pak vidí jako nový
-        assert [x["id"] for x in c.get("/api/admin/overview").json()["to_check"]] == [sid]
+        # vybraná a viděná nahrávka; komentář pak žák vidí jako nový
+        [rec] = c.get("/api/admin/overview").json()["recent"]
+        assert (rec["id"], rec["starred"], rec["teacher_seen"]) == (sid, 1, 0)
+        c.post(f"/api/teacher/{tt}/submissions/{sid}/viewed", data={"on": "true"})
+        assert c.get("/api/admin/overview").json()["recent"][0]["teacher_seen"] == 1
         c.post(f"/api/teacher/{tt}/submissions/{sid}/comment", data={"text": "Pěkné!"})
-        assert c.get("/api/admin/overview").json()["to_check"] == []
         as_user(eva_login)
         assert c.get("/api/home").json()["assignments"][0]["new_comments"] == 1
         mine = c.get(f"/api/student/{st}").json()["submissions"][0]
@@ -191,7 +196,7 @@ def test_api_flow(tmp_path, monkeypatch):
         assert c.get(f"/api/teacher/{tt}/submissions/{sid}/audio").status_code == 200
 
         o = c.get("/api/admin/overview").json()
-        assert o["stats"] == {"assignments": 1, "submissions": 1, "week": 1, "pending": 0, "failed": 0}
+        assert [(g["goal"], g["played"]) for g in o["students"][0]["goals"]] == [(5, 1)]
         assert o["recent"][0]["student_name"] == "Eva" and o["recent"][0]["measures_to_fix"] == 0
         assert [(x["name"], x["n_submissions"]) for x in o["students"]] == [("Eva", 1), ("Jan", 0), ("Matěj (ukázka)", 0)]
         assert o["students"][0]["total_s"] > 20
@@ -201,6 +206,7 @@ def test_api_flow(tmp_path, monkeypatch):
         assert c.post(f"/api/teacher/{tt}/settings", data={"preset": "strict", "skip": ["pitch", "rhythm", "tempo"]}).status_code == 400
         assert c.post(f"/api/teacher/{tt}/settings", data={"preset": "relaxed", "skip": ["rhythm"]}).json() == {"requeued": 1}
         assert c.post(f"/api/teacher/{tt}/settings", data={"preset": "relaxed", "skip": ["rhythm"], "note": "Jen vzkaz"}).json() == {"requeued": 0}
+        assert c.get(f"/api/teacher/{jan_tt}").json()["thresholds"]["skip"] == []  # Jana se to netýká
         for _ in range(120):
             s = c.get(f"/api/teacher/{tt}/submissions/{sid}").json()
             if s["status"] in ("done", "failed"):
@@ -210,23 +216,46 @@ def test_api_flow(tmp_path, monkeypatch):
         assert (th["cents_ok"], th["skip"]) == (40, ["rhythm"])
         assert {n["rhythm_status"] for n in s["result"]["notes"]} == {"na"}
 
+        # hodina: úkol platí dál s novým cílem, počítá se od nuly; pak končí
+        time.sleep(1.1)
+        body = {"note": "Pěkně", "private_note": "tajné", "next_date": "2027-01-08", "tasks": [{"token": tt, "keep": True, "goal": 7, "note": "Zpaměti"}, {"token": jan_tt, "keep": False}]}
+        assert c.post(f"/api/admin/students/{eva}/lessons", json=body).json()["ok"]
+        d = c.get(f"/api/admin/students/{eva}").json()
+        [les] = d["lessons"]
+        assert (les["note"], les["next_date"], [(x["played"], x["goal"], x["next_goal"]) for x in les["review"]]) == ("Pěkně", "2027-01-08", [(1, None, 7)])
+        assert [(x["played"], x["goal"], x["note"]) for x in d["assignments"]] == [(0, 7, "Zpaměti")]
+        assert c.get(f"/api/teacher/{jan_tt}").json()["ended_at"] is None  # cizí úkol se zápisem nezmění
+        assert c.get(f"/api/teacher/{tt}").json()["history"][0]["played"] == 1
+        as_user(new)
+        assert "tajné" not in c.get("/api/home").text and c.get("/api/home").json()["lesson"]["note"] == "Pěkně"
+        assert c.post(f"/api/admin/students/{eva}/lessons", json=body).status_code == 403
+        as_teacher()
+        assert c.post(f"/api/admin/lessons/{les['id']}", json={"note": "Oprava"}).json()["ok"]
+        c.post(f"/api/admin/students/{eva}/lessons", json={"tasks": [{"token": tt, "keep": False}]})
+        o2 = c.get("/api/admin/overview").json()["students"][0]
+        assert o2["goals"] == [] and c.get(f"/api/teacher/{tt}").json()["ended_at"]
+        c.post(f"/api/teacher/{tt}/ended", data={"on": "false"})
+        assert c.get(f"/api/teacher/{tt}").json()["ended_at"] is None
+
         # smazání žáka smaže i jeho nahrávky a soubory
-        aid = o["assignments"][0]["id"]
+        aid = o["recent"][0]["assignment_id"]
         sdir = tmp_path / "assignments" / aid / "submissions"
         assert any(sdir.iterdir())
         assert c.delete(f"/api/admin/students/{eva}").json()["ok"]
-        assert not any(sdir.iterdir())
-        assert c.get(f"/api/teacher/{tt}").json()["submissions"] == []
         assert c.get(f"/api/student/{st}").status_code == 404
-        assert c.delete(f"/api/admin/assignments/{aid}").json()["ok"]
         assert c.get(f"/api/teacher/{tt}").status_code == 404
         assert not (tmp_path / "assignments" / aid).exists()
+        # po smazání skladby zadaný úkol zůstane, jen bez ukázky
+        assert c.get(f"/api/teacher/{jan_tt}").json()["has_sample"]
+        assert c.delete(f"/api/pieces/{pid}").json()["ok"]
+        assert c.get(f"/api/teacher/{jan_tt}").json()["has_sample"] is False
+        assert c.get(f"/api/teacher/{jan_tt}/score").status_code == 200
 
         # ukázka: čistá nahrávka bez chyb, ostatní s chybou
         assert c.post("/api/admin/demo").json()["ok"]
         for _ in range(240):
             o = c.get("/api/admin/overview").json()
-            if not o["stats"]["pending"]:
+            if all(r["status"] in ("done", "failed") for r in o["recent"]):
                 break
             time.sleep(0.5)
         assert [r["status"] for r in o["recent"]] == ["done"] * 4, o["recent"]
@@ -267,6 +296,43 @@ def test_old_db_migration(tmp_path):
     db.create_student("e", "Eva", "tok")
     db.assign("a", "e", "pair")
     assert db.assigned("token", "pair")[0]["student_name"] == "Eva"
+
+
+def test_shared_assignments_are_split(tmp_path, monkeypatch):
+    """Úkol zadaný dvěma žákům se rozdělí na dva, nahrávky zůstanou u svého žáka a vlastní noty se objeví ve skladbách."""
+    import importlib
+    import shutil
+
+    from zus.db import DB
+
+    adir = tmp_path / "assignments" / "a"
+    (adir / "submissions").mkdir(parents=True)
+    shutil.copy(os.path.join(SCORES, "valcik_amoll.musicxml"), adir / "score.musicxml")
+    with open(adir / "score.musicxml", "a") as f:
+        f.write("<!-- vlastní -->")
+    db = DB(str(tmp_path / "zus.sqlite"))
+    db.create_assignment(id="a", title="Moje", musicxml_path=str(adir / "score.musicxml"), tempo_bpm=96, beats_per_measure=3, preset="beginner", thresholds={"skip": []}, student_token="s", teacher_token="t", n_notes=1)
+    for n in ("Eva", "Jan"):
+        db.create_student(n, n, "tok" + n)
+        db.assign("a", n, "pair" + n)
+        (adir / "submissions" / f"{n}.wav").write_text(n)
+        db.create_submission(n, "a", str(adir / "submissions" / f"{n}.wav"), n)
+        db.set_status(n, "failed")
+    monkeypatch.setenv("ZUS_DATA_DIR", str(tmp_path))
+    import zus.app as appmod
+
+    for _ in range(2):  # druhý start už nic nemění
+        importlib.reload(appmod)
+        d = appmod.db
+        tasks = {n: d.assigned("student_id", n) for n in ("Eva", "Jan")}
+        assert [len(v) for v in tasks.values()] == [1, 1]
+        assert tasks["Eva"][0]["assignment_id"] != tasks["Jan"][0]["assignment_id"] and tasks["Jan"][0]["token"] == "pairJan"
+        for n, [t] in tasks.items():
+            [sub] = d.submissions(t["assignment_id"])
+            assert sub["student_id"] == n and t["assignment_id"] in sub["audio_path"] and open(sub["audio_path"]).read() == n
+            assert os.path.exists(d.assignment_by("id", t["assignment_id"])["musicxml_path"])
+        assert [p["title"] for p in d.pieces()] == ["Moje"]
+    assert not (adir / "submissions" / "Jan.wav").exists()
 
 
 @pytest.mark.parametrize("cents", [-27, -45, 35])
