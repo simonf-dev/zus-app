@@ -27,7 +27,7 @@ from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 from .db import DB
-from .evaluate import PRESETS
+from .evaluate import CHECKS, PRESETS
 
 log = logging.getLogger("zus")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -245,13 +245,13 @@ async def create_assignment(
     preset: str = Form("beginner"),
     cents_ok: float | None = Form(None),
     cents_err: float | None = Form(None),
+    skip: list[str] = Form([]),
     students: list[str] = Form([]),
 ):
     title = title.strip()[:200]
     if not title:
         raise HTTPException(400, "Chybí název úkolu.")
-    if preset not in PRESETS:
-        raise HTTPException(400, "Neznámá předvolba.")
+    th = _thresholds(preset, cents_ok, cents_err, skip)
     if tempo_bpm is not None and not (20 <= tempo_bpm <= 300):
         raise HTTPException(400, "Tempo musí být mezi 20 a 300.")
     raw = await musicxml.read(MAX_SCORE_BYTES + 1)
@@ -261,14 +261,30 @@ async def create_assignment(
         xml = _read_score_upload(musicxml.filename or "", raw)
     except Exception:
         raise HTTPException(400, "Soubor .mxl se nepodařilo rozbalit.")
-    aid = await asyncio.to_thread(_store_assignment, title, xml, tempo_bpm, preset, cents_ok, cents_err)
+    aid = await asyncio.to_thread(_store_assignment, title, xml, tempo_bpm, preset, th)
     for student_id in students:
         if db.student_by("id", student_id):
             db.assign(aid, student_id, secrets.token_urlsafe(16))
     return _public(db.assignment_by("id", aid), request, teacher=True)
 
 
-def _store_assignment(title: str, xml: bytes, tempo_bpm: float | None, preset: str, cents_ok: float | None = None, cents_err: float | None = None) -> str:
+def _thresholds(preset: str, cents_ok: float | None = None, cents_err: float | None = None, skip: list[str] | None = None) -> dict:
+    """Prahy hodnocení z úrovně, vlastních mezí intonace a vypnutých částí hodnocení."""
+    if preset not in PRESETS:
+        raise HTTPException(400, "Neznámá úroveň hodnocení.")
+    th = {**PRESETS[preset], "skip": [c for c in CHECKS if c in (skip or [])], "custom": cents_ok is not None or cents_err is not None}
+    if len(th["skip"]) == len(CHECKS):
+        raise HTTPException(400, "Vyberte aspoň jednu věc, která se má hodnotit.")
+    if cents_ok is not None:
+        th["cents_ok"] = float(cents_ok)
+    if cents_err is not None:
+        th["cents_err"] = float(cents_err)
+    if th["cents_err"] < th["cents_ok"]:
+        raise HTTPException(400, "Práh chyby musí být větší než práh „v pořádku“.")
+    return th
+
+
+def _store_assignment(title: str, xml: bytes, tempo_bpm: float | None, preset: str, th: dict) -> str:
     """Uloží noty a založí úkol, vrací jeho id."""
     aid = uuid.uuid4().hex
     adir = os.path.join(DATA_DIR, "assignments", aid)
@@ -288,13 +304,6 @@ def _store_assignment(title: str, xml: bytes, tempo_bpm: float | None, preset: s
         _rmtree(adir)
         raise HTTPException(400, "V notách nejsou žádné noty.")
 
-    th = dict(PRESETS[preset])
-    if cents_ok is not None:
-        th["cents_ok"] = float(cents_ok)
-    if cents_err is not None:
-        th["cents_err"] = float(cents_err)
-    if th["cents_err"] < th["cents_ok"]:
-        raise HTTPException(400, "Práh chyby musí být větší než práh „v pořádku“.")
     durs = Counter(round(m["dur_q"], 3) for m in sc.measures)
     bpm_measure = durs.most_common(1)[0][0] / sc.beat_q if durs else 4
 
@@ -350,6 +359,18 @@ def teacher_assignment(token: str, request: Request):
     out = _public(a, request, teacher=True)
     out["submissions"] = db.submissions(a["id"])
     return out
+
+
+@app.post("/api/teacher/{token}/settings")
+async def assignment_settings(token: str, preset: str = Form(...), cents_ok: float | None = Form(None), cents_err: float | None = Form(None), skip: list[str] = Form([])):
+    """Změní přísnost úkolu a znovu vyhodnotí všechny jeho nahrávky."""
+    a = _assignment("teacher", token)
+    db.set_assignment_rating(a["id"], preset, _thresholds(preset, cents_ok, cents_err, skip))
+    subs = db.submissions(a["id"])
+    for s in subs:
+        db.set_status(s["id"], "queued")
+        worker.submit(s["id"])
+    return {"requeued": len(subs)}
 
 
 @app.get("/api/{role}/{token}/score")
@@ -533,7 +554,7 @@ def admin_overview(request: Request):
 async def admin_demo():
     """Založí ukázkový úkol a dva žáky se syntetickými nahrávkami (data nahrání jsou smyšlená)."""
     with open(os.path.join(DEMO_DIR, "valcik.musicxml"), "rb") as f:
-        aid = await asyncio.to_thread(_store_assignment, "Ukázka: Valčík a moll", f.read(), None, "beginner")
+        aid = await asyncio.to_thread(_store_assignment, "Ukázka: Valčík a moll", f.read(), None, "beginner", _thresholds("beginner"))
     sdir = os.path.join(DATA_DIR, "assignments", aid, "submissions")
     os.makedirs(sdir, exist_ok=True)
     for name, files in DEMO.items():

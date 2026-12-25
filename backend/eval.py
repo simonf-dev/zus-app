@@ -86,7 +86,7 @@ def main(argv=None):
     p.add_argument("--data", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "testdata"))
     p.add_argument("--backend", default="auto", choices=["auto", "crepe", "pyin"])
     p.add_argument("--model", default="tiny", choices=["tiny", "full"])
-    p.add_argument("--preset", default="advanced", choices=sorted(PRESETS))
+    p.add_argument("--preset", default="strict", choices=sorted(PRESETS))
     p.add_argument("--only", help="jen nahrávky obsahující tento text")
     p.add_argument("--save", help="uložit výsledky analýz do adresáře (JSON)")
     p.add_argument("--verbose", "-v", action="store_true")

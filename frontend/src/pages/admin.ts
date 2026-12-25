@@ -185,7 +185,7 @@ function verdict(s: Recording): [string, string] {
   if (s.status !== "done") return ["", "vyhodnocuje se"];
   if (s.mismatch) return ["", "nesedí noty"];
   if (s.measures_to_fix) return ["bad", `k opravě: ${s.measures_to_fix}`];
-  if (s.measures_warn) return ["mid", `pozor: ${s.measures_warn}`];
+  if (s.measures_warn) return ["mid", `drobnosti: ${s.measures_warn}`];
   return ["good", "v pořádku"];
 }
 

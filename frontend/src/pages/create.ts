@@ -2,6 +2,7 @@ import { api } from "../api";
 import { copyText, h } from "../dom";
 import type { Assignment, Student } from "../types";
 import { loadAsAdmin } from "./login";
+import { ratingData, ratingFields } from "./rating";
 
 export async function createPage(root: HTMLElement): Promise<void> {
   document.title = "Nový úkol – Cvičení ZUŠ";
@@ -12,14 +13,6 @@ export async function createPage(root: HTMLElement): Promise<void> {
 function render(root: HTMLElement, students: Student[]) {
   const err = h("div", { class: "error", role: "alert" });
   const file = h("input", { type: "file", name: "musicxml", accept: ".musicxml,.xml,.mxl,application/vnd.recordare.musicxml+xml", required: true });
-  const preset = h(
-    "select",
-    { name: "preset" },
-    h("option", { value: "beginner" }, "Začátečník (intonace ±25 c v pořádku, chyba nad 45 c)"),
-    h("option", { value: "advanced" }, "Pokročilý (±15 c v pořádku, chyba nad 30 c)"),
-  );
-  const okIn = h("input", { type: "number", name: "cents_ok", min: 5, max: 60, step: 1, placeholder: "podle předvolby" });
-  const errIn = h("input", { type: "number", name: "cents_err", min: 10, max: 100, step: 1, placeholder: "podle předvolby" });
   const submit = h("button", { type: "submit", class: "primary" }, "Vytvořit úkol");
 
   const form = h(
@@ -28,13 +21,7 @@ function render(root: HTMLElement, students: Student[]) {
     h("label", {}, "Název úkolu", h("input", { name: "title", required: true, maxlength: 200, placeholder: "Wohlfahrt op. 45 č. 1, tempo 80" })),
     h("label", {}, "Noty (MusicXML: .musicxml, .xml nebo .mxl)", file),
     h("label", {}, "Tempo (dob za minutu)", h("input", { type: "number", name: "tempo_bpm", min: 20, max: 300, step: 1, placeholder: "z not, jinak 80" })),
-    h("label", {}, "Přísnost", preset),
-    h(
-      "details",
-      {},
-      h("summary", {}, "Vlastní prahy intonace"),
-      h("div", { class: "row" }, h("label", {}, "V pořádku do (centů)", okIn), h("label", {}, "Chyba nad (centů)", errIn)),
-    ),
+    ...ratingFields(),
     h(
       "fieldset",
       {},
@@ -52,8 +39,7 @@ function render(root: HTMLElement, students: Student[]) {
     err.textContent = "";
     submit.disabled = true;
     submit.textContent = "Nahrávám noty…";
-    const fd = new FormData(form);
-    for (const k of ["tempo_bpm", "cents_ok", "cents_err"]) if (!fd.get(k)) fd.delete(k);
+    const fd = ratingData(form);
     try {
       showCreated(root, await api.createAssignment(fd));
     } catch (ex) {

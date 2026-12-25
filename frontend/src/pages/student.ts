@@ -2,6 +2,7 @@ import { api, waitForResult } from "../api";
 import { formatDate, formatDuration, h, store } from "../dom";
 import { countIn, extFor, Recorder, TuningFork } from "../recorder";
 import { plainScore, resultView } from "../result-view";
+import { levelName } from "./rating";
 import type { Assignment } from "../types";
 
 interface MySub {
@@ -47,7 +48,7 @@ export async function studentPage(root: HTMLElement, token: string) {
   root.replaceChildren(
     a.student ? h("a", { href: `/moje/${encodeURIComponent(a.student.home_token)}`, "data-link": true, class: "back" }, `← ${a.student.name}, moje úkoly`) : "",
     h("h1", {}, a.title),
-    h("div", { class: "muted" }, `Tempo ${Math.round(a.tempo_bpm)} · ${a.preset === "beginner" ? "začátečník" : "pokročilý"}`),
+    h("div", { class: "muted" }, `Tempo ${Math.round(a.tempo_bpm)} · přísnost: ${levelName(a.preset)}`),
     h(
       "div",
       { class: "card controls" },

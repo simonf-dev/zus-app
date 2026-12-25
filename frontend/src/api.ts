@@ -44,6 +44,7 @@ export const api = {
   deleteStudent: (id: string) => admin(`/students/${id}`, "DELETE"),
   assign: (studentId: string, assignmentId: string) => admin(`/students/${studentId}/assignments`, "POST", { assignment_id: assignmentId }),
   createAssignment: (form: FormData) => req<Assignment>("/api/assignments", { method: "POST", body: form, headers: keyHeader() }),
+  setRating: (token: string, form: FormData) => req<{ requeued: number }>(`/api/teacher/${encodeURIComponent(token)}/settings`, { method: "POST", body: form }),
   pupil: (token: string) => req<PupilHome>(`/api/pupil/${encodeURIComponent(token)}`),
   assignment: (role: Role, token: string) => req<Assignment>(`/api/${role}/${encodeURIComponent(token)}`),
   score: async (role: Role, token: string) => {

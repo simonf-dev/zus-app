@@ -6,7 +6,7 @@ import type { AnalysisResult, MeasureResult } from "./types";
 export function legend(): HTMLElement {
   const items: [string, string][] = [
     ["ok", "v pořádku"],
-    ["warn", "pozor"],
+    ["warn", "drobnost"],
     ["error", "chyba"],
     ["extra", "nota navíc"],
     ["uncertain", "nejisté měření"],
@@ -27,7 +27,7 @@ export async function resultView(root: HTMLElement, xml: string, result: Analysi
   const meta = h(
     "div",
     { class: "muted small" },
-    [result.tempo.text, Math.abs(result.tuning.offset_cents) >= 8 ? `nástroj naladěný o ${result.tuning.offset_cents > 0 ? "+" : ""}${result.tuning.offset_cents.toFixed(0)} c` : null]
+    [result.tempo.text, Math.abs(result.tuning.offset_cents) >= 8 ? `housle jsou naladěné o ${Math.abs(result.tuning.offset_cents).toFixed(0)} centů ${result.tuning.offset_cents > 0 ? "výš" : "níž"} (do chyb se nepočítá)` : null]
       .filter(Boolean)
       .join(" · "),
   );

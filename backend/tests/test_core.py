@@ -5,6 +5,8 @@ import numpy as np
 import pytest
 
 from zus.align import align
+from zus.evaluate import PRESETS
+from zus.pipeline import analyze
 from zus.score import load_score
 
 ROOT = os.path.join(os.path.dirname(__file__), "..", "..", "testdata")
@@ -135,6 +137,19 @@ def test_api_flow(tmp_path, monkeypatch):
         assert [(x["name"], x["n_submissions"]) for x in o["students"]] == [("Eva", 1), ("Jan", 0)]
         assert o["students"][0]["total_s"] > 20
 
+        # změna přísnosti přehodnotí nahrávky
+        assert c.post(f"/api/teacher/{tt}/settings", data={"preset": "x"}).status_code == 400
+        assert c.post(f"/api/teacher/{tt}/settings", data={"preset": "strict", "skip": ["pitch", "rhythm", "tempo"]}).status_code == 400
+        assert c.post(f"/api/teacher/{tt}/settings", data={"preset": "relaxed", "skip": ["rhythm"]}).json() == {"requeued": 1}
+        for _ in range(120):
+            s = c.get(f"/api/teacher/{tt}/submissions/{sid}").json()
+            if s["status"] in ("done", "failed"):
+                break
+            time.sleep(0.5)
+        th = s["result"]["thresholds"]
+        assert (th["cents_ok"], th["skip"]) == (40, ["rhythm"])
+        assert {n["rhythm_status"] for n in s["result"]["notes"]} == {"na"}
+
         # smazání žáka smaže i jeho nahrávky a soubory
         aid = o["assignments"][0]["id"]
         sdir = tmp_path / "assignments" / aid / "submissions"
@@ -182,3 +197,17 @@ def test_old_db_migration(tmp_path):
     db.create_student("e", "Eva", "tok")
     db.assign("a", "e", "pair")
     assert db.assigned("token", "pair")[0]["student_name"] == "Eva"
+
+
+@pytest.mark.parametrize("cents", [-27, -45, 35])
+def test_detuned_violin_is_not_out_of_tune(tmp_path, cents):
+    """Celý nástroj naladěný jinak není falešná hra (dřív se nad 25 c neodečetlo nic)."""
+    import librosa
+    import soundfile as sf
+
+    y, sr = librosa.load(os.path.join(RECS, "03_cisty_valcik.wav"), sr=16000)
+    p = str(tmp_path / "a.wav")
+    sf.write(p, librosa.resample(y, orig_sr=16000, target_sr=16000 * 2 ** (-cents / 1200)), sr)
+    r = analyze(os.path.join(SCORES, "valcik_amoll.musicxml"), p, thresholds=PRESETS["beginner"])
+    assert abs(r["tuning"]["applied_cents"] - cents) < 6
+    assert r["summary"]["measures_to_fix"] == 0 and r["summary"]["measures_warn"] == 0, r["summary"]

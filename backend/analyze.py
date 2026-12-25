@@ -52,7 +52,7 @@ def main(argv=None):
     p.add_argument("musicxml")
     p.add_argument("audio")
     p.add_argument("--tempo", type=float, help="tempo v dobách za minutu (výchozí z not)")
-    p.add_argument("--preset", choices=sorted(PRESETS), default="advanced")
+    p.add_argument("--preset", choices=sorted(PRESETS), default="strict")
     p.add_argument("--backend", choices=["auto", "crepe", "pyin"], default="auto")
     p.add_argument("--model", choices=["tiny", "full"], default="tiny", help="model CREPE")
     p.add_argument("--json", help="uložit výsledek jako JSON")

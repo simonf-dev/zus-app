@@ -47,7 +47,7 @@ export interface Assignment {
   tempo_bpm: number;
   beats_per_measure: number;
   preset: string;
-  thresholds: Record<string, number>;
+  thresholds: { cents_ok: number; cents_err: number; skip?: string[]; custom?: boolean };
   n_notes: number;
   created_at: string;
   teacher_url?: string;

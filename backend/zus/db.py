@@ -99,6 +99,10 @@ class DB:
         ).fetchall()
         return [{**dict(r), "thresholds": json.loads(r["thresholds"])} for r in rows]
 
+    def set_assignment_rating(self, id: str, preset: str, thresholds: dict) -> None:
+        with self.conn() as c:
+            c.execute("UPDATE assignment SET preset = ?, thresholds = ? WHERE id = ?", (preset, json.dumps(thresholds), id))
+
     def delete_assignment(self, id: str) -> None:
         with self.conn() as c:
             c.execute("DELETE FROM assignment WHERE id = ?", (id,))  # nahrávky smaže ON DELETE CASCADE

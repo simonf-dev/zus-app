@@ -15,31 +15,25 @@ from .pitch import HOP_S, PitchTrack
 from .refine import refine_midi
 from .score import Score
 
+# Úrovně přísnosti. Intonace v centech, rytmus v dobách, tempo jako podíl.
+#   tempo_warn    = o kolik se smí lišit tempo jednoho taktu od zbytku nahrávky
+#   tempo_ok      = o kolik se smí lišit celé tempo od zadaného, než se to vůbec zmíní
+#   warn_min      = kolik drobností v taktu je potřeba, aby byl oranžový celý takt
 PRESETS: dict[str, dict] = {
-    # spec: do ±15 c v pořádku, 15–30 pozor, nad 30 chyba
-    "advanced": {
-        "cents_ok": 15,
-        "cents_err": 30,
-        "rhythm_ok_beat": 0.12,
-        "rhythm_err_beat": 0.25,
-        "tempo_warn": 0.15,
-    },
-    "beginner": {
-        "cents_ok": 25,
-        "cents_err": 45,
-        "rhythm_ok_beat": 0.18,
-        "rhythm_err_beat": 0.33,
-        "tempo_warn": 0.20,
-    },
+    "relaxed": {"cents_ok": 40, "cents_err": 65, "rhythm_ok_beat": 0.30, "rhythm_err_beat": 0.50, "tempo_warn": 0.35, "tempo_ok": 0.20, "warn_min": 3},
+    "beginner": {"cents_ok": 30, "cents_err": 45, "rhythm_ok_beat": 0.25, "rhythm_err_beat": 0.35, "tempo_warn": 0.25, "tempo_ok": 0.10, "warn_min": 2},
+    "advanced": {"cents_ok": 20, "cents_err": 35, "rhythm_ok_beat": 0.18, "rhythm_err_beat": 0.33, "tempo_warn": 0.20, "tempo_ok": 0.10, "warn_min": 2},
+    "strict": {"cents_ok": 15, "cents_err": 30, "rhythm_ok_beat": 0.12, "rhythm_err_beat": 0.25, "tempo_warn": 0.15, "tempo_ok": 0.05, "warn_min": 1},
 }
-DEFAULT_THRESHOLDS = PRESETS["advanced"]
+CHECKS = ("pitch", "rhythm", "tempo")  # co se dá v nastavení úkolu vypnout (thresholds["skip"])
+DEFAULT_THRESHOLDS = PRESETS["strict"]
 
 CONF_THR = 0.5  # okna s nižší jistotou se ignorují
 TRIM = 0.2  # z noty se bere jen stabilní část (bez prvních a posledních 20 %)
 MIN_STABLE_FRAMES = 5  # aspoň 50 ms jistých oken, jinak výška "nejistá"
 MIN_ERROR_FRAMES = 8  # pro červenou chceme víc důkazů
 MAX_SPREAD_CENTS = 70  # IQR uvnitř noty; víc = nestabilní měření
-TUNING_MAX_CORRECTION = 25  # globální rozladění nástroje do ±25 c se odečte
+TUNING_MAX_CORRECTION = 60  # nejvíc tolik centů rozladění celého nástroje se odečte
 MAX_ESTIMATOR_DISAGREEMENT = 25  # centů mezi CREPE a harmonickým hřebenem
 MIN_RHYTHM_ABS_S = 0.05  # pod 50 ms rytmus nikdy nehlásit (přesnost detekce nástupů)
 
@@ -228,9 +222,14 @@ def evaluate(score: Score, track: PitchTrack, al: Alignment, onset_env: np.ndarr
                 break
 
     # --- 4. ladění nástroje ----------------------------------------------------
-    good = [ev.cents_raw for ev in evs if ev.present and ev.pitch_status == "pending" and abs(ev.cents_raw) < 50]
-    tuning = float(np.median(good)) if len(good) >= 5 else 0.0
-    applied = tuning if (tuning_correction and abs(tuning) <= TUNING_MAX_CORRECTION) else 0.0
+    # Odečítá se plynule až do meze. (Dřív se nad 25 c neodečetlo nic a housle
+    # naladěné o 26 c níž měly falešně skoro každý tón.)
+    raw = np.array([ev.cents_raw for ev in evs if ev.present and ev.pitch_status == "pending" and abs(ev.cents_raw) < 100])
+    tuning = float(np.median(raw)) if len(raw) >= 5 else 0.0
+    near = raw[np.abs(raw - tuning) < 50] if len(raw) >= 5 else raw
+    if len(near) >= 5:
+        tuning = float(np.median(near))
+    applied = float(np.clip(tuning, -TUNING_MAX_CORRECTION, TUNING_MAX_CORRECTION)) if tuning_correction else 0.0
 
     for ev in evs:
         if not ev.present:
@@ -308,6 +307,12 @@ def evaluate(score: Score, track: PitchTrack, al: Alignment, onset_env: np.ndarr
             evs[after + 1].rhythm_status = "uncertain"
 
     # --- 7. celkový stav noty -----------------------------------------------
+    skip = th.get("skip") or []
+    for ev in evs:
+        if "pitch" in skip and ev.pitch_status in ("warn", "error") and not ev.wrong_note:
+            ev.pitch_status = "ok"  # intonace se nehodnotí, úplně jiný tón ale ano
+        if "rhythm" in skip:
+            ev.rhythm_status = "na"
     for ev in evs:
         if not ev.present:
             ev.status = "missing"
@@ -572,7 +577,7 @@ def _build_output(score, track, evs, extras, th, a_g, b_g, applied, tuning, off)
                     m["tempo_bpm"] = round(bpm, 1)
                     rel = bpm / played_bpm - 1.0 if played_bpm else 0.0
                     # takt s vynechanou / navíc notou je kratší/delší strukturálně, je už červený
-                    if abs(rel) > th["tempo_warn"] and not structural:
+                    if abs(rel) > th["tempo_warn"] and not structural and "tempo" not in (th.get("skip") or []):
                         m["tempo_flag"] = "faster" if rel > 0 else "slower"
 
     to_fix = 0
@@ -615,7 +620,7 @@ def _build_output(score, track, evs, extras, th, a_g, b_g, applied, tuning, off)
             st = "uncertain"
         elif c["error"] or c["missing"] or c["extra"]:
             st = "error"
-        elif c["warn"] or m["tempo_flag"]:
+        elif c["warn"] >= th.get("warn_min", 1) or m["tempo_flag"]:
             st = "warn"
         elif total and c["uncertain"] / total > 0.5:
             st = "uncertain"
@@ -633,11 +638,11 @@ def _build_output(score, track, evs, extras, th, a_g, b_g, applied, tuning, off)
     parts = []
     parts.append(f"{to_fix} {_plural(to_fix, 'takt', 'takty', 'taktů')} k opravě" if to_fix else "žádný takt k opravě")
     if warn_m:
-        parts.append(f"{warn_m} {_plural(warn_m, 'takt', 'takty', 'taktů')} pozor")
+        parts.append(f"{warn_m} {_plural(warn_m, 'takt', 'takty', 'taktů')} s drobnostmi")
     tempo_text = None
     if played_bpm:
         rel = played_bpm / expected_bpm - 1.0
-        if abs(rel) >= 0.05:
+        if abs(rel) > th.get("tempo_ok", 0.05) and "tempo" not in (th.get("skip") or []):
             tempo_text = f"tempo o {abs(rel) * 100:.0f} % {'pomalejší' if rel < 0 else 'rychlejší'}"
             parts.append(tempo_text)
     unplayed_m = [m for m in measures if m["issues"] == ["nezahráno"]]
