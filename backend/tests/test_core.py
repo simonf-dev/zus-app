@@ -221,3 +221,45 @@ def test_detuned_violin_is_not_out_of_tune(tmp_path, cents):
     r = analyze(os.path.join(SCORES, "valcik_amoll.musicxml"), p, thresholds=PRESETS["beginner"])
     assert abs(r["tuning"]["applied_cents"] - cents) < 6
     assert r["summary"]["measures_to_fix"] == 0 and r["summary"]["measures_warn"] == 0, r["summary"]
+
+
+def _play(sc, path, cents, noise_start=False, hold=1.0):
+    """Jednoduché „housle“: cents = odchylka podle výšky tónu, hold = jak dlouho drží dlouhé noty."""
+    import soundfile as sf
+
+    sr, rng = 16000, np.random.default_rng(1)
+    y = [rng.normal(size=int(1.5 * sr)) * 0.001]
+    if noise_start:
+        k = int(0.3 * sr)
+        y[0][2000 : 2000 + k] += rng.normal(size=k) * 0.05 * np.exp(-np.arange(k) / 1500)
+    for n in sc.notes:
+        dur = n.dur_s * (hold if n.dur_s >= 1.0 else 1.0)
+        t = np.arange(int(dur * sr)) / sr
+        f = 440 * 2 ** ((n.midi - 69 + cents.get(n.midi, 0) / 100) / 12)
+        x = sum(np.sin(2 * np.pi * f * k * t + k) / k for k in range(1, 9))
+        y.append(0.13 * x * np.minimum(1, np.minimum((t + 0.004) / 0.04, (t[-1] - t + 0.01) / 0.04)))
+    y.append(rng.normal(size=sr) * 0.001)
+    sf.write(path, np.concatenate(y).astype(np.float32), sr)
+
+
+def test_real_violin_habits(tmp_path):
+    """Z první skutečné nahrávky: rozladěné prázdné struny, C soustavně o čtvrttón níž, rána na začátku."""
+    xml, p = os.path.join(SCORES, "valcik_amoll.musicxml"), str(tmp_path / "a.wav")
+    sc = load_score(xml)
+    _play(sc, p, {69.0: -15, 76.0: 35, 72.0: -52}, noise_start=True)
+    r = analyze(xml, p, thresholds=PRESETS["beginner"])
+    notes = [n for n in r["notes"] if n["kind"] == "note"]
+    assert not r["mismatch"] and len(notes) == len(r["notes"])
+    for n, sn in zip(notes, sc.notes):  # nic není posunuté ani zaměněné za sousední tón
+        assert n["onset_ms"] is not None and abs(n["onset_ms"] - 1500 - sn.start_s * 1000) < 130, n
+    assert {n["pitch_status"] for n in notes if n["expected_midi"] in (69, 76)} == {"ok"}
+    assert any("Struna E" in t for t in r["summary"]["tips"]), r["summary"]
+    assert any("c²" in t for t in r["summary"]["tips"]), r["summary"]
+
+
+def test_short_held_notes_are_not_errors(tmp_path):
+    xml, p = os.path.join(SCORES, "valcik_amoll.musicxml"), str(tmp_path / "a.wav")
+    _play(load_score(xml), p, {}, hold=0.65)
+    r = analyze(xml, p, thresholds=PRESETS["beginner"])
+    held = [n for a, n in zip(r["notes"], r["notes"][1:]) if n["rhythm_status"] == "error"]
+    assert not held, held

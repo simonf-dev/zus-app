@@ -19,11 +19,12 @@ from .score import Score
 #   tempo_warn    = o kolik se smí lišit tempo jednoho taktu od zbytku nahrávky
 #   tempo_ok      = o kolik se smí lišit celé tempo od zadaného, než se to vůbec zmíní
 #   warn_min      = kolik drobností v taktu je potřeba, aby byl oranžový celý takt
+#   after_hold    = nejhorší hodnocení nástupu po držené notě nebo pauze (dech, frázování); None = bez úlevy
 PRESETS: dict[str, dict] = {
-    "relaxed": {"cents_ok": 40, "cents_err": 65, "rhythm_ok_beat": 0.30, "rhythm_err_beat": 0.50, "tempo_warn": 0.35, "tempo_ok": 0.20, "warn_min": 3},
-    "beginner": {"cents_ok": 30, "cents_err": 45, "rhythm_ok_beat": 0.25, "rhythm_err_beat": 0.35, "tempo_warn": 0.25, "tempo_ok": 0.10, "warn_min": 2},
-    "advanced": {"cents_ok": 20, "cents_err": 35, "rhythm_ok_beat": 0.18, "rhythm_err_beat": 0.33, "tempo_warn": 0.20, "tempo_ok": 0.10, "warn_min": 2},
-    "strict": {"cents_ok": 15, "cents_err": 30, "rhythm_ok_beat": 0.12, "rhythm_err_beat": 0.25, "tempo_warn": 0.15, "tempo_ok": 0.05, "warn_min": 1},
+    "relaxed": {"cents_ok": 40, "cents_err": 65, "rhythm_ok_beat": 0.30, "rhythm_err_beat": 0.50, "tempo_warn": 0.35, "tempo_ok": 0.20, "warn_min": 3, "after_hold": "ok"},
+    "beginner": {"cents_ok": 30, "cents_err": 45, "rhythm_ok_beat": 0.25, "rhythm_err_beat": 0.35, "tempo_warn": 0.25, "tempo_ok": 0.10, "warn_min": 2, "after_hold": "warn"},
+    "advanced": {"cents_ok": 20, "cents_err": 35, "rhythm_ok_beat": 0.18, "rhythm_err_beat": 0.33, "tempo_warn": 0.20, "tempo_ok": 0.10, "warn_min": 2, "after_hold": None},
+    "strict": {"cents_ok": 15, "cents_err": 30, "rhythm_ok_beat": 0.12, "rhythm_err_beat": 0.25, "tempo_warn": 0.15, "tempo_ok": 0.05, "warn_min": 1, "after_hold": None},
 }
 CHECKS = ("pitch", "rhythm", "tempo")  # co se dá v nastavení úkolu vypnout (thresholds["skip"])
 DEFAULT_THRESHOLDS = PRESETS["strict"]
@@ -36,6 +37,11 @@ MAX_SPREAD_CENTS = 70  # IQR uvnitř noty; víc = nestabilní měření
 TUNING_MAX_CORRECTION = 60  # nejvíc tolik centů rozladění celého nástroje se odečte
 MAX_ESTIMATOR_DISAGREEMENT = 25  # centů mezi CREPE a harmonickým hřebenem
 MIN_RHYTHM_ABS_S = 0.05  # pod 50 ms rytmus nikdy nehlásit (přesnost detekce nástupů)
+
+OPEN_STRINGS = {55: "G", 62: "D", 69: "A", 76: "E"}
+OPEN_MAX_CENTS = 60  # do téhle odchylky je prázdná struna otázka ladění, ne prstu
+STRING_REF_MAX = 40  # nejvíc o tolik se může měřítko pro jednu strunu lišit od celku
+HOLD_BEATS = 1.5  # tak dlouhá nota je „držená“
 
 STATUS_RANK = {"ok": 0, "uncertain": -1, "unplayed": -1, "warn": 1, "error": 2, "missing": 2, "extra": 2}
 MIN_MATCH_RATIO = 0.5  # méně než polovina not sedí výškou => nejspíš jiná skladba
@@ -59,6 +65,7 @@ class NoteEval:
     rhythm_dev_beats: float | None = None
     onset_supported: bool = False
     wrong_note: bool = False
+    after_hold: bool = False
     status: str = "uncertain"
     issues: list[str] = field(default_factory=list)
 
@@ -114,6 +121,60 @@ def _classify_rhythm(beats: float, abs_s: float, th: dict) -> str:
     if beats <= th["rhythm_err_beat"]:
         return "warn"
     return "error"
+
+
+def _string_offsets(notes, evs, applied: float) -> dict[int, float]:
+    """Ladění jednotlivých strun proti celku z tónů prázdných strun (aspoň 3 měření, která drží u sebe)."""
+    out = {}
+    for p in OPEN_STRINGS:
+        d = [ev.cents_raw - applied for sn, ev in zip(notes, evs) if ev.present and ev.pitch_status == "pending" and round(sn.midi) == p and abs(ev.cents_raw - applied) <= OPEN_MAX_CENTS]
+        if len(d) >= 3 and np.percentile(d, 75) - np.percentile(d, 25) <= 35:
+            out[p] = float(np.median(d))
+    return out
+
+
+def _best_cents(midi: float, cents: float, strings: dict[int, float]) -> float:
+    """Odchylka podle celku, nebo podle struny, na které se tón obvykle hraje – co vyjde líp.
+
+    Když je jedna struna rozladěná, prsty na ní jsou posunuté s ní."""
+    below = [p for p in OPEN_STRINGS if p <= round(midi)]
+    ref = strings.get(max(below)) if below else None
+    if ref is None:
+        return cents
+    alt = cents - float(np.clip(ref, -STRING_REF_MAX, STRING_REF_MAX))
+    return alt if abs(alt) < abs(cents) else cents
+
+
+def _czech_name(midi: int) -> str:
+    n = ("c", "cis", "d", "es", "e", "f", "fis", "g", "gis", "a", "b", "h")[midi % 12]
+    k = midi // 12 - 4
+    return n + ("" if k < 1 else "¹²³⁴"[k - 1])
+
+
+def _tips(notes, evs, strings: dict[int, float], tuning: float, th: dict) -> list[str]:
+    """Co stojí za řeč jednou větou místo mnoha obarvených not."""
+    if "pitch" in (th.get("skip") or []):
+        return []
+    tips = []
+    if abs(tuning) >= 15:
+        tips.append(f"Celé housle jsou naladěné asi o {abs(tuning):.0f} centů {'výš' if tuning > 0 else 'níž'}. Do chyb se to nepočítá.")
+    if len(strings) >= 2:
+        base = 69 if 69 in strings else min(strings, key=lambda p: abs(strings[p]))
+        for p, c in strings.items():
+            if p != base and abs(c - strings[base]) >= 12:
+                d = c - strings[base]
+                tips.append(f"Struna {OPEN_STRINGS[p]} zní proti struně {OPEN_STRINGS[base]} asi o {abs(d):.0f} centů {'výš' if d > 0 else 'níž'}. Dolaď ji, do chyb se to nepočítá.")
+    by: dict[int, list[float]] = {}
+    for sn, ev in zip(notes, evs):
+        if ev.present and ev.cents is not None and ev.pitch_status in ("ok", "warn", "error") and not ev.wrong_note and round(sn.midi) not in OPEN_STRINGS:
+            by.setdefault(round(sn.midi), []).append(ev.cents)
+    found = []
+    for p, c in by.items():
+        m = float(np.median(c))
+        same = sum(1 for x in c if x * m > 0 and abs(x) >= 0.6 * th["cents_ok"])
+        if len(c) >= 4 and abs(m) >= 0.8 * th["cents_ok"] and same >= 0.7 * len(c):
+            found.append((abs(m), f"Tón {_czech_name(p)} hraješ pravidelně o něco {'výš' if m > 0 else 'níž'}, asi o {abs(m):.0f} centů ({same}× z {len(c)}). Posuň prst kousek {'dolů' if m > 0 else 'nahoru'}."))
+    return tips + [t for _, t in sorted(found, reverse=True)[:3]]
 
 
 def evaluate(score: Score, track: PitchTrack, al: Alignment, onset_env: np.ndarray, thresholds: dict | None = None, audio_offset_s: float = 0.0, tuning_correction: bool = True, y: np.ndarray | None = None, sr: int = 16000) -> dict:
@@ -231,14 +292,17 @@ def evaluate(score: Score, track: PitchTrack, al: Alignment, onset_env: np.ndarr
         tuning = float(np.median(near))
     applied = float(np.clip(tuning, -TUNING_MAX_CORRECTION, TUNING_MAX_CORRECTION)) if tuning_correction else 0.0
 
+    strings = _string_offsets(notes, evs, applied)
     for ev in evs:
         if not ev.present:
             ev.pitch_status = "na"
             continue
         if ev.cents_raw is not None:
-            ev.cents = ev.cents_raw - applied
+            ev.cents = _best_cents(notes[ev.idx].midi, ev.cents_raw - applied, strings)
         if ev.pitch_status == "pending":
             stt = _classify_cents(abs(ev.cents), th)
+            if round(notes[ev.idx].midi) in OPEN_STRINGS and abs(ev.cents_raw - applied) <= OPEN_MAX_CENTS:
+                stt = "ok"  # prázdnou strunu prstem neopravíš, patří do tipu na ladění
             if stt == "error" and ev.n_stable < MIN_ERROR_FRAMES:
                 stt = "warn"  # málo důkazů na červenou
             ev.pitch_status = stt
@@ -289,6 +353,10 @@ def evaluate(score: Score, track: PitchTrack, al: Alignment, onset_env: np.ndarr
             ev.rhythm_status = "uncertain"
             continue
         stt = _classify_rhythm(ev.rhythm_dev_beats, mag, th)
+        cap = th.get("after_hold")
+        if stt != "ok" and cap and exp_start[i] - exp_start[prev] >= (HOLD_BEATS - 0.01) * beat_s:
+            ev.after_hold = cap != "ok"
+            stt = cap
         ev.rhythm_status = stt
 
     # --- 6. navíc zahrané noty -------------------------------------------------
@@ -351,6 +419,7 @@ def evaluate(score: Score, track: PitchTrack, al: Alignment, onset_env: np.ndarr
     out = _build_output(score, track, evs, extra_out, th, a_g, b_g, applied, tuning, audio_offset_s)
     out["match_ratio"] = round(len(good) / len(measured), 3) if measured else None
     out["mismatch"] = mismatch
+    out["summary"]["tips"] = [] if mismatch else _tips(notes, evs, strings, tuning, th)
     if mismatch:
         out["summary"]["text"] = "nahrávka neodpovídá zadaným notám – je to správná skladba a správné tempo?"
         out["summary"]["measures_to_fix"] = 0
@@ -566,7 +635,8 @@ def _build_output(score, track, evs, extras, th, a_g, b_g, applied, tuning, off)
         m["tempo_bpm"] = None
         m["tempo_flag"] = None
         c = m["counts"]
-        structural = c["missing"] or c["extra"] or any(ev.wrong_note for sn, ev in zip(notes, evs) if sn.measure_idx == mi)
+        held = any(ev.after_hold for sn, ev in zip(notes, evs) if sn.measure_idx in (mi, mi + 1))
+        structural = held or c["missing"] or c["extra"] or any(ev.wrong_note for sn, ev in zip(notes, evs) if sn.measure_idx == mi)
         if len(pts) >= 3:
             x = np.array([p[0] for p in pts])
             y = np.array([p[1] for p in pts])
@@ -589,7 +659,7 @@ def _build_output(score, track, evs, extras, th, a_g, b_g, applied, tuning, off)
             issues.append(f"{c['missing']}× vynechaná nota")
         if c["extra"]:
             issues.append(f"{c['extra']}× nota navíc")
-        n_pitch_err = n_pitch_warn = n_r_err = n_r_warn = n_wrong = 0
+        n_pitch_err = n_pitch_warn = n_r_err = n_r_warn = n_wrong = n_hold = 0
         for sn, ev in [(sn, ev) for sn, ev in zip(notes, evs) if sn.measure_idx == m["measure_idx"]]:
             if ev.wrong_note and ev.pitch_status == "error":
                 n_wrong += 1
@@ -599,6 +669,8 @@ def _build_output(score, track, evs, extras, th, a_g, b_g, applied, tuning, off)
                 n_pitch_warn += 1
             if ev.rhythm_status == "error":
                 n_r_err += 1
+            elif ev.rhythm_status == "warn" and ev.after_hold:
+                n_hold += 1
             elif ev.rhythm_status == "warn":
                 n_r_warn += 1
         if n_wrong:
@@ -611,6 +683,8 @@ def _build_output(score, track, evs, extras, th, a_g, b_g, applied, tuning, off)
             issues.append(f"{n_r_err}× rytmus")
         if n_r_warn:
             issues.append(f"{n_r_warn}× rytmus pozor")
+        if n_hold:
+            issues.append(f"{n_hold}× jinak dlouhá držená nota")
         if m["tempo_flag"]:
             issues.append("zrychlení" if m["tempo_flag"] == "faster" else "zpomalení")
 

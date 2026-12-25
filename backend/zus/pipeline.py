@@ -50,6 +50,11 @@ def analyze(musicxml_path: str, audio_path: str, tempo_bpm: float | None = None,
     scale = _tempo_scale(al, score)
     if scale < 0.85:
         al = align(tr.midi, tr.conf, targets, env, durs, HOP_S, tempo_scale=scale)
+    # další průchod se skutečnou výškou žákových tónů: kdo hraje C soustavně o čtvrttón níž,
+    # má ho přesně mezi C a H a první průchod je zamění
+    bias = _pitch_bias(tr, al, targets)
+    if np.any(np.abs(bias) > 0.12):
+        al = align(tr.midi, tr.conf, targets + bias, env, durs, HOP_S, tempo_scale=min(scale, 1.0) if scale < 0.85 else 1.0, dead_zone=0.4)
     timings["align"] = time.perf_counter() - t
 
     t = time.perf_counter()
@@ -61,6 +66,26 @@ def analyze(musicxml_path: str, audio_path: str, tempo_bpm: float | None = None,
     result["timings_s"] = {k: round(v, 3) for k, v in timings.items()}
     result["score_title"] = score.title
     return result
+
+
+def _pitch_bias(tr, al, targets) -> np.ndarray:
+    """O kolik půltónů žák hraje každou notu jinak: medián pro danou výšku (aspoň 3 noty), jinak celkový."""
+    dev = np.full(len(targets), np.nan)
+    for i, ((s, e), sk) in enumerate(zip(al.note_frames, al.skipped)):
+        v = (tr.conf[s:e] >= 0.5) & ~np.isnan(tr.midi[s:e])
+        if not sk and v.sum() >= 8:
+            d = float(np.median(tr.midi[s:e][v])) - targets[i]
+            if abs(d) < 0.8:
+                dev[i] = d
+    ok = ~np.isnan(dev)
+    if ok.sum() < 5:
+        return np.zeros(len(targets))
+    out = np.full(len(targets), float(np.median(dev[ok])))
+    for p in np.unique(targets):
+        m = ok & (targets == p)
+        if m.sum() >= 3:
+            out[targets == p] = float(np.median(dev[m]))
+    return np.clip(out, -0.6, 0.6)
 
 
 def _tempo_scale(al, score) -> float:

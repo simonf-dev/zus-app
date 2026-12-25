@@ -49,14 +49,14 @@ class Alignment:
     extra_segments: list[tuple[int, int, int]]  # (after_note_idx, start, end)
 
 
-def note_cost_matrix(midi: np.ndarray, voiced: np.ndarray, targets: np.ndarray) -> np.ndarray:
+def note_cost_matrix(midi: np.ndarray, voiced: np.ndarray, targets: np.ndarray, dead_zone: float = DEAD_ZONE) -> np.ndarray:
     """cost[i, t] pro notu i a rámec t, 0..1."""
     m = np.where(voiced, midi, 0.0)[None, :]
     d = np.abs(m - targets[:, None])
     d = np.minimum(d, np.minimum(np.abs(d - 12.0), np.abs(d - 24.0)) + OCTAVE_PENALTY)
     # mrtvá zóna: čtvrttónová chyba nesmí posunout hranici noty k sousednímu půltónu –
     # o hranici pak rozhodují nástupy a délky, výška až u větších rozdílů
-    c = np.clip((d - DEAD_ZONE) / (2.0 - DEAD_ZONE), 0.0, 1.0)
+    c = np.clip((d - dead_zone) / (2.0 - dead_zone), 0.0, 1.0)
     return np.where(voiced[None, :], c, U_COST)
 
 
@@ -238,9 +238,24 @@ def duration_frames(durations_s: np.ndarray, hop_s: float, tempo_scale: float = 
     return L, K
 
 
-def align(midi: np.ndarray, conf: np.ndarray, targets: np.ndarray, onset_env: np.ndarray, durations_s: np.ndarray, hop_s: float, tempo_scale: float = 1.0, conf_thr: float = 0.5) -> Alignment:
+def _tone_span(voiced: np.ndarray, run: int = 8) -> tuple[int, int]:
+    """Rámce od prvního do posledního souvislého tónu (aspoň `run` znělých rámců)."""
+    if len(voiced) < run:
+        return 0, len(voiced)
+    n = np.convolve(voiced.astype(int), np.ones(run, dtype=int), mode="valid")
+    idx = np.flatnonzero(n == run)
+    if not len(idx):
+        return 0, len(voiced)
+    return max(0, int(idx[0]) - 3), min(len(voiced), int(idx[-1]) + run + 3)
+
+
+def align(midi: np.ndarray, conf: np.ndarray, targets: np.ndarray, onset_env: np.ndarray, durations_s: np.ndarray, hop_s: float, tempo_scale: float = 1.0, conf_thr: float = 0.5, dead_zone: float = DEAD_ZONE) -> Alignment:
     voiced = (conf >= conf_thr) & ~np.isnan(midi)
-    cost = note_cost_matrix(np.nan_to_num(midi), voiced, targets.astype(np.float64))
+    cost = note_cost_matrix(np.nan_to_num(midi), voiced, targets.astype(np.float64), dead_zone)
+    # manipulace s telefonem, kroky nebo rána před prvním tónem nejsou nota
+    a, b = _tone_span(voiced)
+    cost[:, :a] = 1.0
+    cost[:, b:] = 1.0
     adv = onset_bonus(onset_env).astype(np.float64)
     L, K = duration_frames(durations_s, hop_s, tempo_scale)
     # nahrávka kratší než součet minim -> zmírnit

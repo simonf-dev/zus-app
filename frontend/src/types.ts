@@ -35,7 +35,8 @@ export interface AnalysisResult {
   measures: MeasureResult[];
   tempo: { expected_bpm: number; played_bpm: number | null; ratio: number | null; text: string | null };
   tuning: { offset_cents: number; applied_cents: number };
-  summary: { text: string; measures_to_fix: number; measures_warn: number; tempo_text: string | null };
+  summary: { text: string; measures_to_fix: number; measures_warn: number;
+    tips?: string[]; tempo_text: string | null };
   audio: { duration_s: number };
   timings_s: Record<string, number>;
   pitch_backend: string;

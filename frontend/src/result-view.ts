@@ -27,16 +27,17 @@ export async function resultView(root: HTMLElement, xml: string, result: Analysi
   const meta = h(
     "div",
     { class: "muted small" },
-    [result.tempo.text, Math.abs(result.tuning.offset_cents) >= 8 ? `housle jsou naladěné o ${Math.abs(result.tuning.offset_cents).toFixed(0)} centů ${result.tuning.offset_cents > 0 ? "výš" : "níž"} (do chyb se nepočítá)` : null]
+    [result.tempo.text]
       .filter(Boolean)
       .join(" · "),
   );
+  const tips = s.tips?.length ? h("ul", { class: "tips" }, ...s.tips.map((t) => h("li", {}, t))) : null;
   const scoreBox = h("div", { class: "score" });
   const hint = h("div", { class: "hint muted small" }, "Klikněte na takt a přehraje se ten úsek nahrávky.");
   const audio = h("audio", { controls: true, preload: "auto", src: audioUrl, class: "player" });
   const player = segmentPlayer(audio);
   const list = h("div", { class: "measure-list" });
-  root.append(headline, meta, legend(), scoreBox, hint, audio, list);
+  root.append(headline, meta, ...(tips ? [tips] : []), legend(), scoreBox, hint, audio, list);
 
   let handle: ScoreHandle | null = null;
   const play = (m: MeasureResult) => {

@@ -149,7 +149,7 @@ class Worker:
                     continue
                 a = db.assignment_by("id", sub["assignment_id"])
                 db.set_status(sid, "processing")
-                res = await loop.run_in_executor(self.pool, _run_analysis, a["musicxml_path"], sub["audio_path"], a["tempo_bpm"], a["thresholds"], PITCH_BACKEND, CREPE_MODEL)
+                res = await loop.run_in_executor(self.pool, _run_analysis, a["musicxml_path"], sub["audio_path"], a["tempo_bpm"], _current_thresholds(a), PITCH_BACKEND, CREPE_MODEL)
                 db.set_result(sid, res)
                 log.info("analýza %s hotová za %.1f s: %s", sid, res["timings_s"]["total"], res["summary"]["text"])
             except Exception as e:  # noqa: BLE001
@@ -157,6 +157,17 @@ class Worker:
                 db.set_status(sid, "failed", _user_error(e))
             finally:
                 self.queue.task_done()
+
+
+def _current_thresholds(a: dict) -> dict:
+    """Prahy podle dnešní podoby úrovně; vlastní meze a vypnuté části zůstávají z úkolu."""
+    th = a["thresholds"]
+    if "custom" not in th or a["preset"] not in PRESETS:
+        return th
+    keep = {k: th[k] for k in ("skip", "custom") if k in th}
+    if th["custom"]:
+        keep.update(cents_ok=th["cents_ok"], cents_err=th["cents_err"])
+    return {**PRESETS[a["preset"]], **keep}
 
 
 def _user_error(e: Exception) -> str:
