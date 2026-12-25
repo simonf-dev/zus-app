@@ -1,0 +1,6 @@
+[
+  {"id": "valcik-a-moll", "title": "Valčík a moll", "composer": "cvičná skladba", "tempo_bpm": 96},
+  {"id": "vivaldi-zima-largo", "title": "Zima – Largo (C dur)", "composer": "Antonio Vivaldi", "tempo_bpm": 81},
+  {"id": "schubert-ave-maria", "title": "Ave Maria (C dur)", "composer": "Franz Schubert", "tempo_bpm": 100},
+  {"id": "massenet-meditace", "title": "Meditace z Thaïs", "composer": "Jules Massenet", "tempo_bpm": 77}
+]

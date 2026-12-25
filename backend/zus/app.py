@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import logging
 import os
 import secrets
@@ -38,6 +39,9 @@ STATIC_DIR = os.path.abspath(os.environ.get("ZUS_STATIC_DIR", os.path.join(os.pa
 PITCH_BACKEND = os.environ.get("ZUS_PITCH_BACKEND", "auto")
 CREPE_MODEL = os.environ.get("ZUS_CREPE_MODEL", "tiny")
 DEMO_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "demo")
+LIBRARY_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "library")
+with open(os.path.join(LIBRARY_DIR, "index.json"), encoding="utf-8") as _f:
+    LIBRARY = {p["id"]: p for p in json.load(_f)}  # volné skladby přibalené k aplikaci
 DEMO = {  # žák -> (nahrávka, před kolika dny)
     "Anička (ukázka)": [("4-mix.m4a", 5), ("1-ciste.m4a", 1)],
     "Matěj (ukázka)": [("3-rytmus.m4a", 3), ("2-intonace.m4a", 0)],
@@ -231,6 +235,11 @@ def _admin(x_admin_key: str = Header("")) -> None:
         raise HTTPException(401, "Neplatný klíč.")
 
 
+@app.get("/api/library")
+def library_list():
+    return list(LIBRARY.values())
+
+
 @app.get("/api/presets")
 def presets():
     return PRESETS
@@ -240,7 +249,8 @@ def presets():
 async def create_assignment(
     request: Request,
     title: str = Form(...),
-    musicxml: UploadFile = File(...),
+    musicxml: UploadFile | None = File(None),
+    library: str = Form(""),
     tempo_bpm: float | None = Form(None),
     preset: str = Form("beginner"),
     cents_ok: float | None = Form(None),
@@ -254,13 +264,21 @@ async def create_assignment(
     th = _thresholds(preset, cents_ok, cents_err, skip)
     if tempo_bpm is not None and not (20 <= tempo_bpm <= 300):
         raise HTTPException(400, "Tempo musí být mezi 20 a 300.")
-    raw = await musicxml.read(MAX_SCORE_BYTES + 1)
-    if len(raw) > MAX_SCORE_BYTES:
-        raise HTTPException(413, "Soubor s notami je příliš velký.")
-    try:
-        xml = _read_score_upload(musicxml.filename or "", raw)
-    except Exception:
-        raise HTTPException(400, "Soubor .mxl se nepodařilo rozbalit.")
+    if library:
+        if library not in LIBRARY:
+            raise HTTPException(400, "Skladba v knihovně není.")
+        with open(os.path.join(LIBRARY_DIR, library + ".musicxml"), "rb") as f:
+            xml = f.read()
+    elif musicxml is None:
+        raise HTTPException(400, "Vyberte skladbu z knihovny nebo nahrajte vlastní noty.")
+    else:
+        raw = await musicxml.read(MAX_SCORE_BYTES + 1)
+        if len(raw) > MAX_SCORE_BYTES:
+            raise HTTPException(413, "Soubor s notami je příliš velký.")
+        try:
+            xml = _read_score_upload(musicxml.filename or "", raw)
+        except Exception:
+            raise HTTPException(400, "Soubor .mxl se nepodařilo rozbalit.")
     aid = await asyncio.to_thread(_store_assignment, title, xml, tempo_bpm, preset, th)
     for student_id in students:
         if db.student_by("id", student_id):

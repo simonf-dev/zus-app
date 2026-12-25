@@ -117,3 +117,10 @@ export interface PupilHome {
   name: string;
   assignments: (AssignedTask & { token: string })[];
 }
+
+export interface Piece {
+  id: string;
+  title: string;
+  composer: string;
+  tempo_bpm: number;
+}

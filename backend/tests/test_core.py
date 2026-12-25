@@ -100,6 +100,16 @@ def test_api_flow(tmp_path, monkeypatch):
         assert a["beats_per_measure"] == 3 and a["tempo_bpm"] == 96
         tt = a["teacher_token"]
         assert [s["name"] for s in a["students"]] == ["Eva"]
+        # knihovna skladeb
+        lib = c.get("/api/library").json()
+        for p in lib:
+            r = c.post("/api/assignments", data={"title": p["title"], "library": p["id"]}, headers=hdr)
+            assert r.status_code == 200 and r.json()["tempo_bpm"] == p["tempo_bpm"], r.text
+        for bad in ({"title": "x"}, {"title": "x", "library": "../demo/valcik"}):
+            assert c.post("/api/assignments", data=bad, headers=hdr).status_code == 400
+        for x in c.get("/api/admin/overview", headers=hdr).json()["assignments"]:
+            if x["teacher_token"] != tt:
+                c.delete(f"/api/admin/assignments/{x['id']}", headers=hdr)
         # dodatečné zadání dalšímu žákovi
         d = c.get(f"/api/admin/students/{jan}", headers=hdr).json()
         assert d["assignments"] == [] and len(d["available"]) == 1

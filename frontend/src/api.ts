@@ -1,5 +1,5 @@
 import { store } from "./dom";
-import type { Assignment, Overview, PupilHome, StudentDetail, Submission } from "./types";
+import type { Assignment, Overview, Piece, PupilHome, StudentDetail, Submission } from "./types";
 
 export type Role = "student" | "teacher";
 
@@ -43,6 +43,7 @@ export const api = {
   student: (id: string) => admin<StudentDetail>(`/students/${id}`),
   deleteStudent: (id: string) => admin(`/students/${id}`, "DELETE"),
   assign: (studentId: string, assignmentId: string) => admin(`/students/${studentId}/assignments`, "POST", { assignment_id: assignmentId }),
+  library: () => req<Piece[]>("/api/library"),
   createAssignment: (form: FormData) => req<Assignment>("/api/assignments", { method: "POST", body: form, headers: keyHeader() }),
   setRating: (token: string, form: FormData) => req<{ requeued: number }>(`/api/teacher/${encodeURIComponent(token)}/settings`, { method: "POST", body: form }),
   pupil: (token: string) => req<PupilHome>(`/api/pupil/${encodeURIComponent(token)}`),

@@ -68,7 +68,8 @@ Obrazovky:
   žáci, poslední nahrávky, úkoly. Tlačítko „Přidat ukázku“ založí úkol a dva žáky se 4 syntetickými
   nahrávkami z `backend/demo/`.
 - `/admin/zak/<id>` = žák: všechny jeho nahrávky, zadané úkoly, zadání dalšího úkolu, jeho odkaz.
-- `/` = nový úkol (správce), vybírají se žáci, kterým se zadá.
+- `/` = nový úkol (správce): skladba z knihovny (`backend/library/`, jen volná díla) nebo vlastní soubor,
+  a žáci, kterým se zadá.
 - `/moje/<token>` = osobní stránka žáka se všemi jeho úkoly.
 - `/zak/<token>` = jeden úkol jednoho žáka (ladička A, odpočet jednoho taktu, nahrání, výsledek, „moje nahrávky“).
   Žák neuvidí nahrávky ostatních.

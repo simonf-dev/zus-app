@@ -1,26 +1,41 @@
 import { api } from "../api";
 import { copyText, h } from "../dom";
-import type { Assignment, Student } from "../types";
+import type { Assignment, Piece, Student } from "../types";
 import { loadAsAdmin } from "./login";
 import { ratingData, ratingFields } from "./rating";
 
 export async function createPage(root: HTMLElement): Promise<void> {
   document.title = "Nový úkol – Cvičení ZUŠ";
-  const o = await loadAsAdmin(root, api.overview, () => void createPage(root));
-  if (o) render(root, o.students);
+  const d = await loadAsAdmin(root, () => Promise.all([api.overview(), api.library()]), () => void createPage(root));
+  if (d) render(root, d[0].students, d[1]);
 }
 
-function render(root: HTMLElement, students: Student[]) {
+function render(root: HTMLElement, students: Student[], pieces: Piece[]) {
   const err = h("div", { class: "error", role: "alert" });
   const file = h("input", { type: "file", name: "musicxml", accept: ".musicxml,.xml,.mxl,application/vnd.recordare.musicxml+xml", required: true });
+  const title = h("input", { name: "title", required: true, maxlength: 200, placeholder: "Wohlfahrt op. 45 č. 1" });
+  const tempo = h("input", { type: "number", name: "tempo_bpm", min: 20, max: 300, step: 1, placeholder: "z not, jinak 80" });
+  const fileLabel = h("label", {}, "Soubor s notami (MusicXML: .musicxml, .xml nebo .mxl)", file);
+  const piece = h("select", { name: "library" }, h("option", { value: "" }, "Vlastní soubor"), ...pieces.map((p) => h("option", { value: p.id }, `${p.title} – ${p.composer}`)));
+  let filled = "";
+  piece.addEventListener("change", () => {
+    const p = pieces.find((x) => x.id === piece.value);
+    fileLabel.hidden = !!p;
+    file.required = !p;
+    if (p) file.value = "";
+    // název doplnit, jen když ho učitel nepřepsal
+    if (!title.value || title.value === filled) title.value = filled = p?.title ?? "";
+    tempo.placeholder = p ? `z not: ${p.tempo_bpm}` : "z not, jinak 80";
+  });
   const submit = h("button", { type: "submit", class: "primary" }, "Vytvořit úkol");
 
   const form = h(
     "form",
     { class: "card" },
-    h("label", {}, "Název úkolu", h("input", { name: "title", required: true, maxlength: 200, placeholder: "Wohlfahrt op. 45 č. 1, tempo 80" })),
-    h("label", {}, "Noty (MusicXML: .musicxml, .xml nebo .mxl)", file),
-    h("label", {}, "Tempo (dob za minutu)", h("input", { type: "number", name: "tempo_bpm", min: 20, max: 300, step: 1, placeholder: "z not, jinak 80" })),
+    h("label", {}, "Skladba", piece),
+    fileLabel,
+    h("label", {}, "Název úkolu", title),
+    h("label", {}, "Tempo (dob za minutu)", tempo),
     ...ratingFields(),
     h(
       "fieldset",
@@ -50,7 +65,7 @@ function render(root: HTMLElement, students: Student[]) {
     }
   });
 
-  root.replaceChildren(h("h1", {}, "Nový úkol"), h("p", { class: "lead" }, "Nahrajte noty a vyberte žáky. Žák se na mobilu nahraje a appka ukáže, které takty má procvičit."), form);
+  root.replaceChildren(h("h1", {}, "Nový úkol"), h("p", { class: "lead" }, "Vyberte skladbu nebo nahrajte vlastní noty a zadejte je žákům. Žák se na mobilu nahraje a appka ukáže, které takty má procvičit."), form);
 }
 
 export function studentLinks(students: Assignment["students"]) {

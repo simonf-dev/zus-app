@@ -47,7 +47,8 @@ export function ratingFields(a?: Assignment): HTMLElement[] {
 
 export function ratingData(form: HTMLFormElement): FormData {
   const fd = new FormData(form);
-  for (const k of ["tempo_bpm", "cents_ok", "cents_err"]) if (!fd.get(k)) fd.delete(k);
+  for (const k of ["tempo_bpm", "cents_ok", "cents_err", "library"]) if (!fd.get(k)) fd.delete(k);
+  if (fd.get("library")) fd.delete("musicxml");
   form.querySelectorAll<HTMLInputElement>("[data-check]").forEach((c) => c.checked || fd.append("skip", c.dataset.check!));
   return fd;
 }
