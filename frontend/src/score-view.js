@@ -30,18 +30,46 @@ const MEASURE_FILL = {
   uncertain: "rgba(154,160,166,0.16)",
 };
 
-/** Značky u not: co přesně bylo špatně. */
+/** Značky u not. Tvar říká druh: kolečko = výška, čtverec = rytmus, štítek = jiný tón. */
 export const MARKS = {
-  high: ["↑", "vysoko"],
-  low: ["↓", "nízko"],
-  early: ["←", "brzy"],
-  late: ["→", "pozdě"],
-  wrong: ["✕", "jiný tón"],
-  missing: ["○", "chybí"],
-  graze: ["~", "cizí tón, sjezd nebo mezera"],
-  slide: ["~", ""],
-  gap: ["~", ""],
+  high: "moc vysoko",
+  low: "moc nízko",
+  early: "moc brzy",
+  late: "moc pozdě",
+  wrong: "jiný tón (který zazněl)",
+  missing: "vynechaná nota",
+  extra: "tón navíc",
+  graze: "zavadění o jiný tón",
+  slide: "slyšitelný sjezd",
+  gap: "mezera mezi tóny",
+  fixed: "opraveno",
 };
+const GLYPHS = {
+  high: "M10 15V5.5M5.800 9.500 10 5.300l4.200 4.200",
+  low: "M10 5v9.500M5.800 10.500 10 14.700l4.200-4.200",
+  early: "M9.700 5.800 5.500 10l4.200 4.200M14.700 5.800 10.500 10l4.200 4.200",
+  late: "M10.300 5.800 14.500 10l-4.200 4.200M5.300 5.800 9.500 10l-4.200 4.200",
+  missing: "M6.500 10h7",
+  extra: "M10 5.500v9M5.500 10h9",
+  graze: "M4.800 11c1.700-4 3.500-4 5.200-1s3.500 3 5.200-1",
+  slide: "M5.500 14 14.500 6",
+  gap: "M6.500 5.500v9M13.500 5.500v9",
+  fixed: "M5.500 10.500 8.800 13.800 14.700 7",
+};
+
+/** SVG značky; `played` = jméno zahraného tónu do štítku. */
+export function markSvg(kind, severity, size = 20, played = "") {
+  const info = severity === "info";
+  const color = kind === "fixed" ? STATUS_COLORS.ok : kind === "extra" ? STATUS_COLORS.extra : info ? "#5E5A53" : STATUS_COLORS[severity] || STATUS_COLORS.error;
+  const name = (kind === "wrong" && (played || "?")) || (kind === "extra" && played && "+" + played);
+  if (name) {
+    const w = 9 + 7.5 * name.length;
+    return `<svg aria-hidden="true" width="${(size * w) / 20}" height="${size}" viewBox="0 0 ${w} 20"><rect x="0.500" y="1" width="${w - 1}" height="18" rx="5" fill="${color}"/><text x="${w / 2}" y="14.500" text-anchor="middle" font-family="Inter,system-ui,sans-serif" font-size="13" font-weight="700" fill="#fff">${name}</text></svg>`;
+  }
+  const hollow = info || kind === "missing";
+  const shape = kind === "early" || kind === "late" ? `<rect x="1" y="1" width="18" height="18" rx="4"` : `<circle cx="10" cy="10" r="9"`;
+  return `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 20 20">${shape} fill="${hollow ? "#fff" : color}" stroke="${color}" stroke-width="1.600"${kind === "missing" ? ' stroke-dasharray="3.500 2.500"' : ""}/><path d="${GLYPHS[kind]}" fill="none" stroke="${hollow ? color : "#fff"}" stroke-width="2.200" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+}
 
 /** Noty jednoho taktu v pořadí, v jakém je počítá analýza (bez pomlk a ozdob, akord = 1). */
 function measureNotes(sourceMeasure) {
@@ -73,7 +101,11 @@ function colorEntry(entry, color) {
  * @param {HTMLElement} container
  * @param {string} xml MusicXML
  * @param {object|null} result výsledek analýzy (JSON z backendu) nebo null
- * @param {{onSelect?: (m: object, note: object|null) => void, onMeasureClick?: (m: object) => void, zoom?: number}} opts
+ * @param {object} opts
+ *   onSelect(takt, nota|null), onMeasureClick(takt), zoom,
+ *   describe(nota, takt) -> řádky do bubliny nad notou,
+ *   practice: příprava na další hraní – barevné jsou jen chyby, zbytek jsou čisté noty,
+ *   fixed: množina "takt:nota", které jsou oproti minule opravené
  */
 export async function renderScore(OSMD, container, xml, result, opts = {}) {
   container.innerHTML = "";
@@ -111,7 +143,8 @@ export async function renderScore(OSMD, container, xml, result, opts = {}) {
     };
     for (const n of result.notes) {
       if (n.kind !== "note") continue;
-      const color = STATUS_COLORS[n.status] || STATUS_COLORS.uncertain;
+      const bad = ["warn", "error", "missing"].includes(n.status);
+      const color = opts.practice && !bad ? "#1C1B19" : STATUS_COLORS[n.status] || STATUS_COLORS.uncertain;
       const targets = [[n.measure_idx, n.note_index], ...(n.tied || [])];
       for (const [mi, ni] of targets) {
         const e = entriesOf(mi)[ni];
@@ -128,13 +161,20 @@ export async function renderScore(OSMD, container, xml, result, opts = {}) {
       const k = `${d.measure_idx}:${d.note_index}`;
       marksOf.set(k, [...(marksOf.get(k) || []), d]);
     }
+    for (const k of opts.fixed || []) if (!marksOf.has(k)) marksOf.set(k, [{ kind: "fixed", severity: "ok" }]);
+    for (const n of result.notes) {
+      if (n.kind !== "extra") continue;
+      const k = `${n.measure_idx}:${n.note_index}`;
+      const d = (measuresByIdx.get(n.measure_idx)?.details || []).find((x) => x.kind === "extra" && x.end_ms >= n.end_ms && x.start_ms <= n.onset_ms);
+      marksOf.set(k, [...(marksOf.get(k) || []), { kind: "extra", severity: "error", played: d?.played }]);
+    }
   }
 
   let active = null;
   let selected = null; // vybraná nota
   let spots = []; // kde jsou noty na obrazovce
   let userZoom = null;
-  const zoomFor = () => userZoom ?? opts.zoom ?? (container.clientWidth < 600 ? 0.62 : container.clientWidth < 900 ? 0.8 : 1.0);
+  const zoomFor = () => userZoom ?? opts.zoom ?? (container.clientWidth < 600 ? 0.75 : container.clientWidth < 900 ? 0.8 : 1.0);
 
   function draw() {
     osmd.zoom = zoomFor();
@@ -156,8 +196,7 @@ export async function renderScore(OSMD, container, xml, result, opts = {}) {
       const r = el.getBoundingClientRect();
       spots.push({ n, first, x: r.left - cr.left + r.width / 2, top: r.top - cr.top, bottom: r.bottom - cr.top });
     }
-    const extrasBy = new Map();
-    for (const n of result.notes) if (n.kind === "extra") extrasBy.set(n.measure_idx, (extrasBy.get(n.measure_idx) || 0) + 1);
+    const placed = []; // už umístěné značky, další se jim vyhnou
 
     osmd.GraphicSheet.MeasureList.forEach((staves, mi) => {
       const gm = staves && staves[0];
@@ -172,50 +211,63 @@ export async function renderScore(OSMD, container, xml, result, opts = {}) {
       box.type = "button";
       box.className = "sv-measure";
       box.dataset.measureIdx = String(mi);
-      box.title = `Takt ${m.measure}: ${STATUS_LABELS[m.status] || m.status}${m.issues && m.issues.length ? " – " + m.issues.join(", ") : ""}`;
-      box.setAttribute("aria-label", box.title);
+      box.setAttribute("aria-label", `Takt ${m.measure}: ${STATUS_LABELS[m.status] || m.status}${m.issues && m.issues.length ? " – " + m.issues.join(", ") : ""}`);
       box.style.cssText = `position:absolute;left:${x}px;top:${y}px;width:${w}px;height:${h}px;` +
-        `background:${MEASURE_FILL[m.status] || "transparent"};border:0;border-radius:4px;pointer-events:auto;cursor:pointer;padding:0;`;
-      if (extrasBy.get(mi)) {
-        const tag = document.createElement("span");
-        tag.textContent = "+" + extrasBy.get(mi);
-        tag.title = "nota navíc";
-        tag.style.cssText = `position:absolute;right:2px;top:0;font:600 ${Math.max(10, 1.2 * unit)}px system-ui;color:${STATUS_COLORS.extra};`;
-        box.appendChild(tag);
-      }
+        `background:${(!opts.practice && MEASURE_FILL[m.status]) || "transparent"};border:0;border-radius:4px;pointer-events:auto;cursor:pointer;padding:0;`;
+      const inMeasure = spots.filter((s) => s.x >= x - 2 && s.x <= x + w + 2 && s.bottom > y - 4 * unit && s.top < y + h + 4 * unit);
+      const nearest = (e) => {
+        const px = e.clientX - container.getBoundingClientRect().left;
+        return [...inMeasure].sort((a, b) => Math.abs(a.x - px) - Math.abs(b.x - px))[0];
+      };
       box.addEventListener("click", (e) => {
         // z klávesnice (bez souřadnic) se vybere první nota s chybou, jinak první v taktu
-        const px = e.clientX - container.getBoundingClientRect().left;
-        const inMeasure = spots.filter((s) => s.x >= x - 2 && s.x <= x + w + 2 && s.bottom > y - 4 * unit && s.top < y + h + 4 * unit);
-        const near = e.detail ? inMeasure.sort((a, b) => Math.abs(a.x - px) - Math.abs(b.x - px))[0] : inMeasure.find((s) => s.n.status !== "ok") || inMeasure[0];
+        const near = e.detail ? nearest(e) : inMeasure.find((s) => s.n.status !== "ok") || inMeasure[0];
         select(m, near ? near.n : null);
         opts.onSelect && opts.onSelect(m, near ? near.n : null);
         opts.onMeasureClick && opts.onMeasureClick(m);
       });
+      // myší stačí najet na notu
+      box.addEventListener("pointermove", (e) => e.pointerType === "mouse" && tip(nearest(e), m));
+      box.addEventListener("pointerleave", () => tip(null));
       overlay.appendChild(box);
       // značky pod osnovou, u hlubokých not pod notou
-      for (const s of spots) {
+      const size = Math.max(14, 1.8 * unit);
+      for (const s of inMeasure) {
         if (!s.first || s.n.measure_idx !== mi) continue;
-        const ds = marksOf.get(`${mi}:${s.n.note_index}`);
-        if (!ds) continue;
-        const size = Math.max(11, 1.5 * unit);
-        const top = Math.max(y + 5.6 * unit, s.bottom + 1);
-        const el = document.createElement("span");
-        el.className = "sv-mark";
-        el.setAttribute("aria-hidden", "true");
-        el.style.cssText = `position:absolute;left:${s.x - size}px;top:${top}px;width:${2 * size}px;text-align:center;font:700 ${size}px/1 system-ui;`;
-        for (const sym of new Set(ds.map((d) => MARKS[d.kind][0]))) {
-          const worst = ds.filter((d) => MARKS[d.kind][0] === sym).some((d) => d.severity === "error") ? "error" : ds.find((d) => MARKS[d.kind][0] === sym).severity;
-          const part = document.createElement("span");
-          part.textContent = sym;
-          part.style.color = worst === "info" ? "#5E5A53" : STATUS_COLORS[worst];
-          el.appendChild(part);
+        for (const d of marksOf.get(`${mi}:${s.n.note_index}`) || []) {
+          const el = document.createElement("span");
+          el.className = "sv-mark";
+          el.innerHTML = markSvg(d.kind, d.severity, size, d.played);
+          const mw = Number(el.firstChild.getAttribute("width"));
+          const r = { l: s.x - mw / 2 + (d.kind === "extra" ? size : 0), t: Math.max(y + 5.7 * unit, s.bottom + 2) };
+          while (placed.some((p) => r.l < p.l + p.w && p.l < r.l + mw && r.t < p.t + size && p.t < r.t + size)) r.t += size + 1;
+          placed.push({ ...r, w: mw });
+          el.style.cssText = `position:absolute;left:${r.l}px;top:${r.t}px;line-height:0;`;
+          overlay.appendChild(el);
         }
-        overlay.appendChild(el);
       }
     });
+    tip(null);
     ring();
     if (active !== null) setActive(active);
+  }
+
+  /** Bublina nad notou, na které je myš. */
+  let bubble = null;
+  function tip(spot, m) {
+    if (bubble && spot && bubble.n === spot.n) return;
+    if (bubble) bubble.el.remove();
+    bubble = null;
+    const lines = spot && opts.describe ? opts.describe(spot.n, m) : [];
+    if (!lines.length) return;
+    const el = document.createElement("div");
+    el.className = "sv-tip";
+    el.append(...lines.map((t) => Object.assign(document.createElement("div"), { textContent: t })));
+    overlay.appendChild(el);
+    const w = el.offsetWidth;
+    el.style.left = `${Math.max(4, Math.min(container.clientWidth - w - 4, spot.x - w / 2))}px`;
+    el.style.top = `${Math.max(2, spot.top - el.offsetHeight - 8)}px`;
+    bubble = { n: spot.n, el };
   }
 
   /** Kroužek kolem vybrané noty. */
@@ -232,7 +284,7 @@ export async function renderScore(OSMD, container, xml, result, opts = {}) {
 
   function select(m, n) {
     selected = n;
-    setActive(m.measure_idx);
+    setActive(n ? null : m.measure_idx); // vybraná je nota, ne celý takt
     ring();
   }
 

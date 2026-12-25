@@ -1,7 +1,7 @@
 import { api, waitForResult } from "../api";
 import { formatDate, formatDuration, goalBar, h, tempoText } from "../dom";
 import { countIn, extFor, Recorder, TuningFork } from "../recorder";
-import { audioView, plainScore, resultView, scoreFrame } from "../result-view";
+import { audioView, plainScore, practiceLegend, practiceScore, resultView, scoreFrame, type Compare } from "../result-view";
 import { newBadges, progressCard } from "./progress";
 import { levelName } from "./rating";
 import type { Assignment, SubmissionSummary } from "../types";
@@ -15,7 +15,10 @@ export async function studentPage(root: HTMLElement, token: string) {
   let subs = a.submissions;
 
   const goalBox = h("div", {}, a.ended_at ? null : goalBar(a));
-  const score = scoreFrame(undefined, true); // nahrávat jde i nad velkými notami
+  const scoreBox = h("div"); // čisté noty, nebo noty se značkami z vybrané nahrávky
+  let score: ReturnType<typeof scoreFrame> | null = null;
+  let shown = ""; // otevřený výsledek
+  let guide: (Compare & { id: string }) | null = null; // podle které nahrávky se hraje
   const news = h("div");
   const progress = h("div");
   const status = h("div", { class: "rec-status", "aria-live": "polite" });
@@ -49,19 +52,64 @@ export async function studentPage(root: HTMLElement, token: string) {
       h("div", { class: "row center" }, forkBtn, cancelBtn, recBtn),
       levelBar,
       status,
+      h("div", { class: "small muted keys" }, "Mezerník: nahrát a hotovo"),
       h("div", { class: "small muted" }, a.pages ? "Nejdřív se nalaď. Stiskni „Nahrát“ a hraj, po dohrání stiskni „Hotovo“." : "Nejdřív se nalaď. Po stisku „Nahrát“ zazní jeden takt odpočtu, pak hraj. Po dohrání stiskni „Hotovo“."),
     ),
     news,
     resultBox,
-    score.el,
+    scoreBox,
     history,
     progress,
   );
 
   let cleanup: (() => void) | null = null;
-  const scoreHandle = await plainScore(score, sheet);
 
-  async function showResult(id: string) {
+  /** Připraví noty k hraní: čisté, nebo se značkami, na co si dát pozor podle vybrané nahrávky. */
+  async function prepare(from: typeof guide) {
+    guide = from;
+    shown = "";
+    cleanup?.();
+    cleanup = null;
+    score?.close();
+    score?.handle?.destroy();
+    resultBox.replaceChildren();
+    news.replaceChildren();
+    score = scoreFrame(from ? h("div", { class: "pick", "aria-live": "polite" }) : undefined, true); // nahrávat jde i nad velkými notami
+    document.body.classList.toggle("practice", !!from);
+    if (!from) {
+      scoreBox.replaceChildren(score.el);
+      await plainScore(score, sheet);
+      return;
+    }
+    const info = h("div");
+    const plain = h("button", { type: "button", class: "small", onclick: () => state === "idle" && void prepare(null) }, "Čisté noty");
+    scoreBox.replaceChildren(h("div", { class: "card guide" }, h("div", { class: "head" }, h("h2", {}, "Na co si dát pozor"), plain), info, score.el));
+    const { kinds, count } = await practiceScore(score, sheet as string, from.result);
+    info.replaceChildren(h("p", {}, `Podle nahrávky ${from.label}: ${count ? `${count}× něco nesedělo.` : "bez chyb, jen tak dál."}`), practiceLegend(kinds));
+    scoreBox.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  async function playAgain(id: string) {
+    if (state !== "idle") return;
+    try {
+      const s = await api.submission("student", token, id);
+      if (s.result) await prepare({ id, label: formatDate(s.created_at), result: s.result });
+    } catch (e) {
+      status.textContent = (e as Error).message;
+    }
+  }
+
+  /** S čím výsledek srovnat: s nahrávkou, podle které se hrálo, jinak s předchozí. */
+  async function before(id: string, justPlayed: boolean): Promise<Compare | null> {
+    if (justPlayed && guide) return guide;
+    const i = subs.findIndex((x) => x.id === id);
+    const prev = subs.slice(i + 1).find((x) => x.status === "done" && !x.mismatch);
+    if (i < 0 || !prev) return null;
+    const s = await api.submission("student", token, prev.id).catch(() => null);
+    return s?.result ? { label: formatDate(s.created_at), result: s.result } : null;
+  }
+
+  async function showResult(id: string, justPlayed = false) {
     resultBox.replaceChildren(h("div", { class: "card" }, h("div", { class: "spinner" }), a.pages ? " Ukládám nahrávku…" : " Vyhodnocuji nahrávku…"));
     const s = await waitForResult("student", token, id, (s) => {
       if (s.status === "queued" && s.queue_position) resultBox.querySelector(".card")!.lastChild!.textContent = ` Čekám ve frontě (${s.queue_position})…`;
@@ -76,13 +124,19 @@ export async function studentPage(root: HTMLElement, token: string) {
       resultBox.replaceChildren(card);
       return;
     }
+    const compareTo = s.result.mismatch ? null : await before(id, justPlayed);
     cleanup?.();
-    scoreHandle.destroy();
-    score.close();
-    score.el.remove();
+    score?.close();
+    score?.handle?.destroy();
+    score = null;
+    scoreBox.replaceChildren();
+    guide = null;
+    shown = s.result.mismatch ? "" : id;
+    document.body.classList.remove("practice");
     const card = h("div", { class: "card" });
-    resultBox.replaceChildren(card);
-    cleanup = await resultView(card, sheet, s.result, api.audioUrl("student", token, id));
+    const again = s.result.mismatch ? null : h("button", { type: "button", class: "primary", onclick: () => void playAgain(id) }, "Hrát znovu podle téhle nahrávky");
+    resultBox.replaceChildren(h("div", { class: "row center start" }, again, h("button", { type: "button", onclick: () => void prepare(null) }, "Čisté noty")), card);
+    cleanup = await resultView(card, sheet, s.result, api.audioUrl("student", token, id), compareTo);
     subs = subs.map((x) => (x.id === id ? { ...x, status: s.status, summary: s.summary, duration_s: s.duration_s } : x));
     renderHistory();
     card.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -125,7 +179,12 @@ export async function studentPage(root: HTMLElement, token: string) {
                   h("a", { href: "#", onclick: (e: Event) => (e.preventDefault(), void showResult(m.id)) }, formatDate(m.created_at)),
                   h("div", { class: "small muted" }, [formatDuration(m.duration_s), a.pages ? null : m.summary].filter(Boolean).join(" · ")),
                 ),
-                starButton(m, renderHistory),
+                h(
+                  "div",
+                  { class: "row" },
+                  a.pages || m.status !== "done" || m.mismatch ? null : h("button", { type: "button", class: "small", onclick: () => void playAgain(m.id) }, "Hrát znovu podle téhle"),
+                  starButton(m, renderHistory),
+                ),
                 m.comment ? comment(m.comment) : null,
               ),
             ),
@@ -148,6 +207,30 @@ export async function studentPage(root: HTMLElement, token: string) {
   let clockTimer = 0;
   let abort = new AbortController();
 
+  // Mezerník nahrává a ukončuje; Enter na tlačítku ne, ten se snadno zmáčkne omylem.
+  let tabbed = false; // ovládá se tabulátorem? (:focus-visible Chrome přepne už stiskem mezerníku)
+  const onPointer = () => (tabbed = false);
+  const onKey = (e: KeyboardEvent) => {
+    if (!recBtn.isConnected) {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("pointerdown", onPointer);
+      return;
+    }
+    if (e.key === "Tab") tabbed = true;
+    const el = e.target as HTMLElement;
+    if (e.key === "Enter" && el === recBtn) return e.preventDefault();
+    if (e.code !== "Space" || e.ctrlKey || e.metaKey || e.altKey) return;
+    // v polích a na tlačítku vybraném tabulátorem dělá mezerník to, co obvykle
+    if (el.matches("input, textarea, select, audio") || (tabbed && el !== recBtn && el.matches("button, a, summary"))) return;
+    e.preventDefault();
+    if (!e.repeat && !recBtn.disabled) {
+      el.blur();
+      recBtn.click();
+    }
+  };
+  document.addEventListener("keydown", onKey);
+  document.addEventListener("pointerdown", onPointer);
+
   function meter() {
     (levelBar.firstChild as HTMLElement).style.width = `${Math.round(rec.level() * 100)}%`;
     meterTimer = requestAnimationFrame(meter);
@@ -159,6 +242,7 @@ export async function studentPage(root: HTMLElement, token: string) {
     (levelBar.firstChild as HTMLElement).style.width = "0";
     recBtn.classList.remove("recording");
     cancelBtn.hidden = true;
+    document.body.classList.remove("recording");
     forkBtn.hidden = false;
   }
 
@@ -177,6 +261,12 @@ export async function studentPage(root: HTMLElement, token: string) {
 
   recBtn.addEventListener("click", async () => {
     if (state === "idle") {
+      // od otevřeného výsledku se hraje podle něj
+      recBtn.disabled = true;
+      if (!score) await (shown ? playAgain(shown) : prepare(null));
+      if (!score) await prepare(null);
+      recBtn.disabled = false;
+      resultBox.querySelectorAll("audio").forEach((x) => x.pause());
       fork.stop();
       forkBtn.textContent = "Ladička A";
       try {
@@ -190,6 +280,7 @@ export async function studentPage(root: HTMLElement, token: string) {
       recBtn.disabled = true;
       forkBtn.hidden = true;
       cancelBtn.hidden = false;
+      document.body.classList.add("recording");
       abort = new AbortController();
       rec.start(); // nahrává už během odpočtu, ať se neusekne začátek
       // u PDF appka nezná takt ani tempo, odpočet by jen mátl
@@ -213,7 +304,7 @@ export async function studentPage(root: HTMLElement, token: string) {
         subs = [{ id, created_at: new Date().toISOString(), status: "queued", error: null, summary: null, duration_s: null, comment: null, starred: 0 }, ...subs];
         renderHistory();
         status.textContent = "";
-        await showResult(id);
+        await showResult(id, true);
         const fresh = await api.pupilTask(token); // započítané zahrání
         goalBox.replaceChildren((!fresh.ended_at && goalBar(fresh)) || "");
         news.replaceChildren(newBadges(a.badges, fresh.badges) ?? "");
@@ -229,6 +320,8 @@ export async function studentPage(root: HTMLElement, token: string) {
       }
     }
   });
+
+  await prepare(null);
 }
 
 /** Vzkaz a ukázka od učitele. */

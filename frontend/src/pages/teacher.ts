@@ -65,7 +65,12 @@ export async function recordingPage(root: HTMLElement, token: string, id: string
     audioView(listen, api.audioUrl("teacher", token, id));
     body.append(listen, frame.el);
     await plainScore(frame, sheet);
-  } else if (s.status === "done" && s.result) await resultView(body, sheet as string, s.result, api.audioUrl("teacher", token, id));
+  } else if (s.status === "done" && s.result) {
+    const i = a.submissions.findIndex((x) => x.id === id);
+    const prev = i < 0 ? undefined : a.submissions.slice(i + 1).find((x) => x.status === "done" && !x.mismatch);
+    const old = prev && (await api.submission("teacher", token, prev.id).catch(() => null));
+    await resultView(body, sheet as string, s.result, api.audioUrl("teacher", token, id), old?.result ? { label: formatDate(old.created_at), result: old.result } : null);
+  }
   else body.append(h("p", {}, s.status === "failed" ? s.error || "Analýza selhala." : "Nahrávka se ještě vyhodnocuje. Obnovte stránku za chvíli."));
 }
 

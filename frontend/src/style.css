@@ -194,9 +194,6 @@ h3 + .fix { border-top: 0; }
 .fix.st-error > b { color: var(--bad); }
 .fix.st-warn > b { color: var(--mid); }
 .detail { display: flex; width: 100%; justify-content: flex-start; align-items: baseline; gap: 10px; min-height: 44px; padding: 8px 0; border: 0; background: none; text-align: left; font-weight: 400; font-size: 15px; }
-.detail i { flex: 0 0 18px; text-align: center; font-style: normal; font-weight: 700; color: var(--muted); }
-.detail.st-error i { color: var(--bad); }
-.detail.st-warn i { color: var(--mid); }
 .detail .play { margin-left: auto; color: var(--accent); }
 
 /* odznaky, zlepšování */
@@ -223,3 +220,27 @@ h3 + .fix { border-top: 0; }
 .facts::first-letter { text-transform: uppercase; }
 .badge-grid + .fold { margin-top: 18px; }
 button[hidden] { display: none; }
+
+/* značky, bublina, hraní podle dřívější nahrávky */
+.mark-icon { display: inline-block; min-width: 18px; line-height: 0; vertical-align: middle; }
+.legend .mark-icon { margin-right: 6px; }
+.detail { align-items: center; }
+.detail .mark-icon { flex: none; min-width: 34px; text-align: center; }
+.badge.again { margin-left: 8px; background: var(--bad-bg); color: var(--bad); }
+.sv-tip { position: absolute; z-index: 7; max-width: 280px; padding: 8px 12px; border-radius: 8px; background: var(--ink); color: #fff; font-size: 14px; line-height: 1.4; pointer-events: none; width: max-content; }
+.pick .what { font-weight: 600; }
+.diff { margin: 14px 0; }
+.diff .row { gap: 8px; margin-top: 6px; }
+.diff .badge { font-size: 13px; }
+.keys { display: none; margin-bottom: 4px; }
+@media (hover: hover) and (pointer: fine) { .keys { display: block; } }
+body.practice main { padding-bottom: 190px; }
+body.practice .controls { position: fixed; inset: auto 0 0; z-index: 15; margin: 0 auto; max-width: 1000px; padding: 12px 16px; border-radius: 12px 12px 0 0; box-shadow: 0 -4px 16px rgba(28, 27, 25, 0.08); }
+body.practice .controls > .small:not(.keys) { display: none; }
+body.practice .controls .keys { text-align: center; margin: 6px 0 0; }
+body.practice .controls .level { margin-top: 12px; }
+body.practice .controls .rec-status { min-height: 0; margin: 4px 0 0; font-size: 20px; }
+body.practice .pick { bottom: 130px; }
+body.practice.score-dock .controls { z-index: 30; }
+body.score-dock .pick { bottom: 0; }
+body.recording .guide .pick { display: none; }

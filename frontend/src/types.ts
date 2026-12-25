@@ -26,6 +26,7 @@ export interface Detail {
   measure_idx: number;
   note_index: number | null;
   text: string;
+  played?: string | null;
   start_ms: number;
   end_ms: number;
 }

@@ -149,6 +149,9 @@ def _migrate() -> None:
     if db.version() < 3:
         _drop_relaxed()
         db.set_version(3)
+    if db.version() < 4:
+        db.requeue_all()  # značka se jménem zahraného tónu
+        db.set_version(4)
 
 
 # ---------------------------------------------------------------------------

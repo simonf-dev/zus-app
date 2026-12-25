@@ -68,7 +68,7 @@ def explain(score, track: PitchTrack, evs, extras, out: dict, applied: float, be
     skip = th.get("skip") or []
     details: dict[int, list[dict]] = {}
 
-    def add(target: dict[int, list[dict]] | list, i: int, kind: str, text: str, severity: str, s: float, e: float, note: bool = True) -> None:
+    def add(target: dict[int, list[dict]] | list, i: int, kind: str, text: str, severity: str, s: float, e: float, note: bool = True, played: str | None = None) -> None:
         sn = notes[i]
         d = {
             "kind": kind,
@@ -77,6 +77,7 @@ def explain(score, track: PitchTrack, evs, extras, out: dict, applied: float, be
             "measure_idx": sn.measure_idx,
             "note_index": sn.note_index if note else None,
             "text": text,
+            "played": played,  # jaký tón zazněl (do značky v notách)
             # poslech místa: kousek před a za ním, ať je slyšet souvislost
             "start_ms": max(0, int(round((s + off - 0.6) * 1000))),
             "end_ms": int(round((e + off + 0.5) * 1000)),
@@ -100,13 +101,13 @@ def explain(score, track: PitchTrack, evs, extras, out: dict, applied: float, be
             continue
         s, e = span(i)
         if ev.status == "missing":
-            kind, text, s, e = _instead(notes, names, track, evs, i, applied, beat_s / (score.beat_q * 60.0 / score.tempo_qpm), s, e)
-            add(details, i, kind, text, "error", s, e)
+            kind, text, played, s, e = _instead(notes, names, track, evs, i, applied, beat_s / (score.beat_q * 60.0 / score.tempo_qpm), s, e)
+            add(details, i, kind, text, "error", s, e, played=played)
             continue
         if ev.pitch_status in ("warn", "error") and ev.cents is not None:
             sounded = notes[i].midi + ev.cents / 100.0
             if ev.wrong_note:
-                add(details, i, "wrong", f"místo {names[i]} zaznělo {played_name(sounded)}.", ev.pitch_status, s, e)
+                add(details, i, "wrong", f"místo {names[i]} zaznělo {played_name(sounded)}.", ev.pitch_status, s, e, played=played_name(sounded))
             else:
                 c = ev.cents
                 near = f", skoro {played_name(notes[i].midi + (1 if c > 0 else -1))}" if abs(c) >= 70 else ""
@@ -138,7 +139,7 @@ def explain(score, track: PitchTrack, evs, extras, out: dict, applied: float, be
     for x in extras:
         a = x["after"]
         between = f"mezi {names[a]} a {names[a + 1]}" if 0 <= a < len(names) - 1 else "na kraji"
-        add(details, max(0, a), "extra", f"{between} zaznělo navíc {played_name(x['midi'] - applied / 100.0)}.", "error", x["start_f"] * HOP_S, x["end_f"] * HOP_S, note=False)
+        add(details, max(0, a), "extra", f"{between} zaznělo navíc {played_name(x['midi'] - applied / 100.0)}.", "error", x["start_f"] * HOP_S, x["end_f"] * HOP_S, note=False, played=played_name(x["midi"] - applied / 100.0))
 
     for m in out["measures"]:
         ds = details.get(m["measure_idx"], [])
@@ -155,24 +156,24 @@ def explain(score, track: PitchTrack, evs, extras, out: dict, applied: float, be
     out["clean"] = clean
 
 
-def _instead(notes, names, track: PitchTrack, evs, i: int, applied: float, slow: float, s: float, e: float) -> tuple[str, str, float, float]:
+def _instead(notes, names, track: PitchTrack, evs, i: int, applied: float, slow: float, s: float, e: float) -> tuple[str, str, str | None, float, float]:
     """Co znělo v čase, kdy měla zaznít chybějící nota: jiný tón, ticho, nebo na ni nezbylo místo."""
-    gone = ("missing", f"{names[i]} chybí, nezaznělo.", s, e)
+    gone = ("missing", f"{names[i]} chybí, nezaznělo.", None, s, e)
     if not (0 < i < len(notes) - 1 and evs[i - 1].present and evs[i + 1].present) or evs[i - 1].onset_s is None or evs[i + 1].onset_s is None:
         return gone
     t0 = evs[i - 1].onset_s + slow * (notes[i].start_s - notes[i - 1].start_s)
     t1 = min(t0 + slow * notes[i].dur_s, evs[i + 1].onset_s)
     if t1 - t0 < 0.5 * slow * notes[i].dur_s or t1 - t0 < 0.1:
-        return ("missing", f"{names[i]} chybí, po {names[i - 1]} přišlo rovnou {names[i + 1]}.", s, e)
+        return ("missing", f"{names[i]} chybí, po {names[i - 1]} přišlo rovnou {names[i + 1]}.", None, s, e)
     a, b = int((t0 + 0.2 * (t1 - t0)) / HOP_S), int((t1 - 0.2 * (t1 - t0)) / HOP_S)
     ok = (track.conf[a:b] >= CONF_THR) & ~np.isnan(track.midi[a:b])
     if ok.mean() < 0.3:
-        return ("missing", f"{names[i]} chybí, na jeho místě je ticho.", t0, t1)
+        return ("missing", f"{names[i]} chybí, na jeho místě je ticho.", None, t0, t1)
     m = track.midi[a:b][ok]
     med = float(np.median(m)) - applied / 100.0
     if ok.mean() < 0.6 or np.subtract(*np.percentile(m, [75, 25])) > 0.7 or abs(med - notes[i].midi) < 0.7:
         return gone
-    return ("wrong", f"místo {names[i]} zaznělo {'znovu ' if played_name(med) == names[i - 1] else ''}{played_name(med)}.", t0, t1)
+    return ("wrong", f"místo {names[i]} zaznělo {'znovu ' if played_name(med) == names[i - 1] else ''}{played_name(med)}.", played_name(med), t0, t1)
 
 
 def _gap_s(track: PitchTrack, evs, prev: int, i: int) -> float:
