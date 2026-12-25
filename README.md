@@ -18,6 +18,7 @@ backend/
     evaluate.py       hodnocení not, rytmus po korekci tempa, souhrn po taktech
     pipeline.py       celá analýza
     report.py         HTML report pro CLI
+    auth.py           hesla, uživatelská jména, brzda proti hádání
     app.py, db.py     FastAPI + SQLite + fronta analýz (procesní pool)
   tools/
     make_scores.py    3 testovací cvičení v MusicXML
@@ -59,21 +60,24 @@ takže v Dokploy se doména nenastavuje. DNS záznam musí mířit na server je�
 
 Mikrofon v prohlížeči funguje jen přes HTTPS nebo na `localhost`. Proto `docker-compose.yml`
 obsahuje Caddy, který HTTPS certifikát vyřídí sám. Proměnné prostředí jsou popsané
-v hlavičce `backend/zus/app.py`. Zakládat úkoly a žáky smí jen správce
-s klíčem `ZUS_ADMIN_KEY`.
+v hlavičce `backend/zus/app.py`. Do appky se
+chodí přes účty: při prvním startu vznikne učitel `admin` a žák `zak`, oba s heslem `zus`.
+Heslo je vidět v tomhle repozitáři, takže ho před skutečným provozem změňte na stránce Účet.
 
 Obrazovky:
 
-- `/admin` = přehled za klíčem správce (`ZUS_ADMIN_KEY`, jinak se vygeneruje a vypíše do logu při startu):
-  žáci, poslední nahrávky, úkoly. Tlačítko „Přidat ukázku“ založí úkol a dva žáky se 4 syntetickými
-  nahrávkami z `backend/demo/`.
-- `/admin/zak/<id>` = žák: všechny jeho nahrávky, zadané úkoly, zadání dalšího úkolu, jeho odkaz.
-- `/` = nový úkol (správce): skladba z knihovny (`backend/library/`, jen volná díla) nebo vlastní soubor,
-  a žáci, kterým se zadá.
-- `/moje/<token>` = osobní stránka žáka se všemi jeho úkoly.
-- `/zak/<token>` = jeden úkol jednoho žáka (ladička A, odpočet jednoho taktu, nahrání, výsledek, „moje nahrávky“).
-  Žák neuvidí nahrávky ostatních.
-- `/ucitel/<token>` = nahrávky jednoho úkolu s detailem a možností nahrávku smazat.
+- `/` = podle účtu přehled učitele (co čeká na kontrolu, žáci, poslední nahrávky, úkoly), nebo úkoly žáka
+  s doporučením, jak často hrát, a upozorněním na nový komentář.
+- `/admin/zak/<id>` = žák z pohledu učitele: přihlašovací údaje (vygenerovat, poslat), zadané úkoly, nahrávky.
+- `/novy` = nový úkol: skladba z knihovny (`backend/library/`, jen volná díla) nebo vlastní soubor, ukázka
+  od učitele, přísnost, jak často hrát, vzkaz a žáci, kterým se zadá.
+- `/ucitel/<token>` = jeden úkol: nahrávky, ukázka, nastavení. V detailu nahrávky píše učitel komentář.
+- `/zak/<token>` = jeden úkol jednoho žáka: vzkaz a ukázka, nahrání, výsledek, vlastní nahrávky; jednu může
+  vybrat jako nejlepší. Žák neuvidí úkoly ani nahrávky ostatních.
+- `/ucet` = změna hesla, odhlášení.
+
+Hesla jsou uložená jako scrypt, přihlášení drží cookie. Po 10 špatných pokusech z jedné adresy se
+přihlášení na 5 minut zablokuje.
 
 ## Výsledky (syntetická testovací sada, CPU Ryzen 7 3800X)
 

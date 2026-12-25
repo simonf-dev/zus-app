@@ -45,8 +45,34 @@ CREATE TABLE IF NOT EXISTS assignment_student (
     token TEXT NOT NULL UNIQUE,     -- odkaz jednoho žáka na jeden úkol
     PRIMARY KEY (assignment_id, student_id)
 );
+CREATE TABLE IF NOT EXISTS account (
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE,
+    password TEXT NOT NULL,         -- scrypt, viz auth.py
+    role TEXT NOT NULL,             -- teacher | student
+    student_id TEXT UNIQUE REFERENCES student(id) ON DELETE CASCADE,
+    is_default INTEGER NOT NULL DEFAULT 0,  -- výchozí heslo, které je vidět v repozitáři
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS session (
+    token_hash TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+    expires_at TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS submission_assignment ON submission(assignment_id, created_at);
 """
+
+
+# sloupce přidané později: tabulka -> [(sloupec, typ)]
+ADDED = {
+    "submission": [
+        ("student_id", "TEXT REFERENCES student(id) ON DELETE CASCADE"),  # starší nahrávky zůstanou bez žáka
+        ("comment", "TEXT"),
+        ("comment_seen", "INTEGER NOT NULL DEFAULT 1"),
+        ("starred", "INTEGER NOT NULL DEFAULT 0"),  # žák ji vybral jako nejlepší, nejvýš jedna na úkol
+    ],
+    "assignment": [("per_week", "INTEGER"), ("note", "TEXT"), ("sample_path", "TEXT")],
+}
 
 
 def now() -> str:
@@ -60,9 +86,11 @@ class DB:
         self.path = path
         with self.conn() as c:
             c.executescript(SCHEMA)
-            if "student_id" not in [r["name"] for r in c.execute("PRAGMA table_info(submission)")]:
-                # starší databáze: nahrávky bez žáka zůstanou s NULL
-                c.execute("ALTER TABLE submission ADD COLUMN student_id TEXT REFERENCES student(id) ON DELETE CASCADE")
+            for table, cols in ADDED.items():
+                have = {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}
+                for name, decl in cols:
+                    if name not in have:
+                        c.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
             c.execute("CREATE INDEX IF NOT EXISTS submission_student ON submission(student_id, created_at)")
 
     def conn(self) -> sqlite3.Connection:
@@ -74,6 +102,35 @@ class DB:
             c.execute("PRAGMA journal_mode = WAL")
             self._local.c = c
         return c
+
+    # --- účty --------------------------------------------------------------
+    def create_account(self, id: str, username: str, password: str, role: str, student_id: str | None = None, is_default: bool = False) -> None:
+        with self.conn() as c:
+            c.execute("INSERT INTO account VALUES (?,?,?,?,?,?,?)", (id, username, password, role, student_id, int(is_default), now()))
+
+    def account_by(self, field: str, value: str) -> dict | None:
+        assert field in ("id", "username", "student_id", "role")
+        r = self.conn().execute(f"SELECT * FROM account WHERE {field} = ?", (value,)).fetchone()
+        return dict(r) if r else None
+
+    def set_password(self, account_id: str, password: str, keep_session: str | None = None) -> None:
+        """Nové heslo odhlásí všechna zařízení kromě toho, ze kterého se mění."""
+        with self.conn() as c:
+            c.execute("UPDATE account SET password = ?, is_default = 0 WHERE id = ?", (password, account_id))
+            c.execute("DELETE FROM session WHERE account_id = ? AND token_hash IS NOT ?", (account_id, keep_session))
+
+    def create_session(self, token_hash: str, account_id: str, expires_at: str) -> None:
+        with self.conn() as c:
+            c.execute("DELETE FROM session WHERE expires_at < ?", (now(),))
+            c.execute("INSERT INTO session VALUES (?,?,?)", (token_hash, account_id, expires_at))
+
+    def session_account(self, token_hash: str) -> dict | None:
+        r = self.conn().execute("SELECT a.* FROM session s JOIN account a ON a.id = s.account_id WHERE s.token_hash = ? AND s.expires_at >= ?", (token_hash, now())).fetchone()
+        return dict(r) if r else None
+
+    def delete_session(self, token_hash: str) -> None:
+        with self.conn() as c:
+            c.execute("DELETE FROM session WHERE token_hash = ?", (token_hash,))
 
     # --- úkoly -------------------------------------------------------------
     def create_assignment(self, **a) -> None:
@@ -99,9 +156,13 @@ class DB:
         ).fetchall()
         return [{**dict(r), "thresholds": json.loads(r["thresholds"])} for r in rows]
 
-    def set_assignment_rating(self, id: str, preset: str, thresholds: dict) -> None:
+    def set_assignment_rating(self, id: str, preset: str, thresholds: dict, per_week: int | None, note: str) -> None:
         with self.conn() as c:
-            c.execute("UPDATE assignment SET preset = ?, thresholds = ? WHERE id = ?", (preset, json.dumps(thresholds), id))
+            c.execute("UPDATE assignment SET preset = ?, thresholds = ?, per_week = ?, note = ? WHERE id = ?", (preset, json.dumps(thresholds), per_week, note, id))
+
+    def set_sample(self, id: str, path: str | None) -> None:
+        with self.conn() as c:
+            c.execute("UPDATE assignment SET sample_path = ? WHERE id = ?", (path, id))
 
     def delete_assignment(self, id: str) -> None:
         with self.conn() as c:
@@ -120,19 +181,22 @@ class DB:
         ).fetchone()
         return dict(r)
 
-    def submission_list(self, student_id: str | None = None, limit: int = 500) -> list[dict]:
-        """Nahrávky napříč úkoly (nebo jednoho žáka) od nejnovější, bez podrobného výsledku."""
+    def submission_list(self, student_id: str | None = None, limit: int = 500, to_check: bool = False) -> list[dict]:
+        """Nahrávky napříč úkoly (nebo jednoho žáka) od nejnovější, bez podrobného výsledku.
+
+        `to_check`: jen ty, které žák vybral jako nejlepší a učitel je ještě neokomentoval.
+        """
         rows = self.conn().execute(
-            """SELECT s.id, s.created_at, s.status, s.error, s.summary, s.duration_s, s.student_id,
+            """SELECT s.id, s.created_at, s.status, s.error, s.summary, s.duration_s, s.student_id, s.comment, s.starred,
                       st.name AS student_name, a.id AS assignment_id, a.title, a.teacher_token,
                       json_extract(s.result, '$.summary.measures_to_fix') AS measures_to_fix,
                       json_extract(s.result, '$.summary.measures_warn') AS measures_warn,
                       json_extract(s.result, '$.tempo.played_bpm') AS played_bpm,
                       json_extract(s.result, '$.mismatch') AS mismatch
                FROM submission s JOIN assignment a ON a.id = s.assignment_id LEFT JOIN student st ON st.id = s.student_id
-               WHERE ?1 IS NULL OR s.student_id = ?1
+               WHERE (?1 IS NULL OR s.student_id = ?1) AND (?3 = 0 OR (s.starred = 1 AND s.comment IS NULL))
                ORDER BY s.created_at DESC LIMIT ?2""",
-            (student_id, limit),
+            (student_id, limit, int(to_check)),
         ).fetchall()
         return [dict(r) for r in rows]
 
@@ -143,7 +207,7 @@ class DB:
 
     def students(self) -> list[dict]:
         rows = self.conn().execute(
-            """SELECT st.*, COUNT(s.id) AS n_submissions, SUM(s.duration_s) AS total_s, MAX(s.created_at) AS last_submission_at
+            """SELECT st.*, (SELECT username FROM account WHERE student_id = st.id) AS username, COUNT(s.id) AS n_submissions, SUM(s.duration_s) AS total_s, MAX(s.created_at) AS last_submission_at
                FROM student st LEFT JOIN submission s ON s.student_id = st.id GROUP BY st.id ORDER BY st.name"""
         ).fetchall()
         return [dict(r) for r in rows]
@@ -168,7 +232,8 @@ class DB:
         """Dvojice žák–úkol podle student_id, assignment_id nebo tokenu odkazu."""
         assert field in ("student_id", "assignment_id", "token")
         rows = self.conn().execute(
-            f"""SELECT p.*, st.name AS student_name, st.token AS home_token, a.title, a.tempo_bpm, a.teacher_token,
+            f"""SELECT p.*, st.name AS student_name, st.token AS home_token, a.title, a.tempo_bpm, a.teacher_token, a.preset, a.per_week, a.note,
+                       (SELECT COUNT(*) FROM submission s WHERE s.assignment_id = p.assignment_id AND s.student_id = p.student_id AND s.comment_seen = 0) AS new_comments,
                        (SELECT COUNT(*) FROM submission s WHERE s.assignment_id = p.assignment_id AND s.student_id = p.student_id) AS n_submissions,
                        (SELECT MAX(created_at) FROM submission s WHERE s.assignment_id = p.assignment_id AND s.student_id = p.student_id) AS last_submission_at
                 FROM assignment_student p JOIN student st ON st.id = p.student_id JOIN assignment a ON a.id = p.assignment_id
@@ -196,11 +261,32 @@ class DB:
 
     def submissions(self, assignment_id: str) -> list[dict]:
         rows = self.conn().execute(
-            """SELECT s.id, s.assignment_id, s.created_at, s.status, s.error, s.summary, s.duration_s, s.student_id, st.name AS student_name
+            """SELECT s.id, s.assignment_id, s.created_at, s.status, s.error, s.summary, s.duration_s, s.student_id, s.comment, s.comment_seen, s.starred, st.name AS student_name
                FROM submission s LEFT JOIN student st ON st.id = s.student_id WHERE s.assignment_id = ? ORDER BY s.created_at DESC""",
             (assignment_id,),
         ).fetchall()
         return [dict(r) for r in rows]
+
+    def practice_times(self, student_id: str) -> dict[str, list[str]]:
+        """Úkol -> časy nahrávek za posledních 8 dní (pro počítadlo cvičení v týdnu)."""
+        since = (datetime.now(timezone.utc) - timedelta(days=8)).isoformat(timespec="seconds")
+        out: dict[str, list[str]] = {}
+        for r in self.conn().execute("SELECT assignment_id, created_at FROM submission WHERE student_id = ? AND created_at >= ?", (student_id, since)):
+            out.setdefault(r["assignment_id"], []).append(r["created_at"])
+        return out
+
+    def set_comment(self, id: str, comment: str | None) -> None:
+        with self.conn() as c:
+            c.execute("UPDATE submission SET comment = ?, comment_seen = ? WHERE id = ?", (comment, int(comment is None), id))
+
+    def comment_seen(self, id: str) -> None:
+        with self.conn() as c:
+            c.execute("UPDATE submission SET comment_seen = 1 WHERE id = ? AND comment_seen = 0", (id,))
+
+    def set_star(self, id: str, assignment_id: str, student_id: str, on: bool) -> None:
+        with self.conn() as c:
+            c.execute("UPDATE submission SET starred = 0 WHERE assignment_id = ? AND student_id = ?", (assignment_id, student_id))
+            c.execute("UPDATE submission SET starred = ? WHERE id = ?", (int(on), id))
 
     def pending_submissions(self) -> list[str]:
         rows = self.conn().execute("SELECT id FROM submission WHERE status IN ('queued','processing') ORDER BY created_at").fetchall()

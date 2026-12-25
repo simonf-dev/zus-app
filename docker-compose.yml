@@ -4,7 +4,6 @@ services:
     restart: unless-stopped
     environment:
       ZUS_WORKERS: "2"            # souběžné analýzy (každá ~1 jádro + torch vlákna)
-      # ZUS_ADMIN_KEY: "..."      # klíč správce; bez něj se vygeneruje a vypíše do logu
     volumes:
       - zus-data:/data
     ports:

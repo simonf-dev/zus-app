@@ -1,28 +1,58 @@
 import "./style.css";
+import { api, ApiError } from "./api";
+import { h } from "./dom";
+import { accountPage, loginPage } from "./pages/account";
 import { adminPage, studentAdminPage } from "./pages/admin";
 import { createPage } from "./pages/create";
 import { pupilPage } from "./pages/pupil";
 import { studentPage } from "./pages/student";
 import { teacherPage } from "./pages/teacher";
+import type { Me } from "./types";
 
 const root = document.getElementById("app")!;
+const nav = document.querySelector<HTMLElement>(".top nav")!;
+let me: Me | null = null;
 
-function route() {
-  const p = location.pathname.replace(/\/+$/, "");
-  for (const l of document.querySelectorAll<HTMLAnchorElement>(".top nav a")) {
-    if (l.pathname.replace(/\/+$/, "") === p) l.setAttribute("aria-current", "page");
-    else l.removeAttribute("aria-current");
+const NAV = {
+  teacher: [["/", "Přehled"], ["/novy", "Nový úkol"], ["/ucet", "Účet"]],
+  student: [["/", "Moje úkoly"], ["/ucet", "Účet"]],
+};
+
+function showNav(path: string) {
+  nav.replaceChildren(...(me ? NAV[me.role] : []).map(([href, label]) => h("a", { href, "data-link": true, "aria-current": href === path && "page" }, label)));
+}
+
+function askLogin() {
+  me = null;
+  showNav("");
+  loginPage(root, (m) => {
+    me = m;
+    void route();
+  });
+}
+
+async function route() {
+  if (!me) return askLogin();
+  const p = location.pathname.replace(/\/+$/, "") || "/";
+  showNav(p);
+  try {
+    await page(p, me);
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401) return askLogin();
+    root.replaceChildren(h("div", { class: "card error" }, (e as Error).message));
   }
-  // žák v hlavičce učitelské odkazy nepotřebuje
-  document.querySelector<HTMLElement>(".top nav")!.hidden = /^\/(zak|moje)\//.test(p);
+}
+
+function page(p: string, me: Me): Promise<void> | void {
   let m: RegExpMatchArray | null;
+  if (p === "/ucet") return accountPage(root, me, askLogin);
   if ((m = p.match(/^\/zak\/([^/]+)$/))) return studentPage(root, decodeURIComponent(m[1]));
+  if (me.role === "student") return pupilPage(root);
   if ((m = p.match(/^\/ucitel\/([^/]+)\/nahravka\/([0-9a-f]+)$/))) return teacherPage(root, decodeURIComponent(m[1]), m[2]);
   if ((m = p.match(/^\/ucitel\/([^/]+)$/))) return teacherPage(root, decodeURIComponent(m[1]));
-  if ((m = p.match(/^\/moje\/([^/]+)$/))) return pupilPage(root, decodeURIComponent(m[1]));
   if ((m = p.match(/^\/admin\/zak\/([0-9a-f]+)$/))) return studentAdminPage(root, m[1]);
-  if (p === "/admin") return adminPage(root);
-  return createPage(root);
+  if (p === "/novy") return createPage(root, new URLSearchParams(location.search).get("zak"));
+  return adminPage(root, me);
 }
 
 // odkazy v rámci appky bez načtení stránky
@@ -35,4 +65,11 @@ document.addEventListener("click", (e) => {
   window.scrollTo(0, 0);
 });
 window.addEventListener("popstate", () => void route());
-void route();
+
+api.me().then(
+  (m) => {
+    me = m;
+    void route();
+  },
+  (e) => (e instanceof ApiError && e.status === 401 ? askLogin() : root.replaceChildren(h("div", { class: "card error" }, "Appka teď neodpovídá. Zkuste stránku načíst za chvíli znovu."))),
+);

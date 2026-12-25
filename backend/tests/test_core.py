@@ -72,7 +72,6 @@ def test_quarter_tone_errors_found_and_clean_take_is_clean():
 @pytest.mark.skipif(not os.path.exists(os.path.join(RECS, "03_cisty_valcik.wav")), reason="spusťte tools/synth.py")
 def test_api_flow(tmp_path, monkeypatch):
     monkeypatch.setenv("ZUS_DATA_DIR", str(tmp_path))
-    monkeypatch.delenv("ZUS_ADMIN_KEY", raising=False)
     import importlib
 
     import zus.app as appmod
@@ -81,20 +80,31 @@ def test_api_flow(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
 
     with TestClient(appmod.app) as c:
-        hdr = {"X-Admin-Key": (tmp_path / "admin_key").read_text()}
+        def login(username, password):
+            return c.post("/api/login", data={"username": username, "password": password})
 
         def create(**kw):
             with open(os.path.join(SCORES, "valcik_amoll.musicxml"), "rb") as f:
                 return c.post("/api/assignments", files={"musicxml": ("v.musicxml", f)}, **kw)
 
-        # správa jen s klíčem
+        # bez přihlášení nic
         assert create(data={"title": "Valčík"}).status_code == 401
         for method, url in [("GET", "/overview"), ("POST", "/students"), ("GET", "/students/x"), ("DELETE", "/students/x"), ("POST", "/students/x/assignments"), ("POST", "/demo"), ("DELETE", "/assignments/x")]:
-            assert c.request(method, "/api/admin" + url, headers={"X-Admin-Key": "x"}).status_code == 401, url
+            assert c.request(method, "/api/admin" + url).status_code == 401, url
+        assert login("admin", "spatne").status_code == 401 and login("nikdo", "zus").status_code == 401
+        # výchozí žák: vlastní stránka ano, správa ne
+        assert login("Žák", "zus").json()["role"] == "student"
+        assert c.get("/api/home").json()["name"] == "Matěj (ukázka)"
+        assert c.get("/api/admin/overview").status_code == 403 and create(data={"title": "x"}).status_code == 403
+        c.post("/api/logout")
+        assert c.get("/api/me").status_code == 401
+        assert login("admin", "zus").json() == {"username": "admin", "role": "teacher", "name": None, "default_password": True}
 
-        eva, jan = (c.post("/api/admin/students", data={"name": n}, headers=hdr).json()["id"] for n in ("Eva", "Jan"))
-        assert c.post("/api/admin/students", data={"name": " Eva "}, headers=hdr).status_code == 400
-        r = create(data={"title": "Valčík", "preset": "advanced", "students": [eva]}, headers=hdr)
+        eva, jan = (c.post("/api/admin/students", data={"name": n}).json() for n in ("Eva", "Jan"))
+        eva_login, jan_login = eva["login"], jan["login"]
+        eva, jan = eva["id"], jan["id"]
+        assert c.post("/api/admin/students", data={"name": " Eva "}).status_code == 400
+        r = create(data={"title": "Valčík", "preset": "advanced", "students": [eva], "per_week": 5, "note": " Pomalu. "})
         assert r.status_code == 200, r.text
         a = r.json()
         assert a["beats_per_measure"] == 3 and a["tempo_bpm"] == 96
@@ -103,26 +113,40 @@ def test_api_flow(tmp_path, monkeypatch):
         # knihovna skladeb
         lib = c.get("/api/library").json()
         for p in lib:
-            r = c.post("/api/assignments", data={"title": p["title"], "library": p["id"]}, headers=hdr)
+            r = c.post("/api/assignments", data={"title": p["title"], "library": p["id"]})
             assert r.status_code == 200 and r.json()["tempo_bpm"] == p["tempo_bpm"], r.text
         for bad in ({"title": "x"}, {"title": "x", "library": "../demo/valcik"}):
-            assert c.post("/api/assignments", data=bad, headers=hdr).status_code == 400
-        for x in c.get("/api/admin/overview", headers=hdr).json()["assignments"]:
+            assert c.post("/api/assignments", data=bad).status_code == 400
+        for x in c.get("/api/admin/overview").json()["assignments"]:
             if x["teacher_token"] != tt:
-                c.delete(f"/api/admin/assignments/{x['id']}", headers=hdr)
+                c.delete(f"/api/admin/assignments/{x['id']}")
         # dodatečné zadání dalšímu žákovi
-        d = c.get(f"/api/admin/students/{jan}", headers=hdr).json()
+        d = c.get(f"/api/admin/students/{jan}").json()
         assert d["assignments"] == [] and len(d["available"]) == 1
-        assert c.post(f"/api/admin/students/{jan}/assignments", data={"assignment_id": d["available"][0]["id"]}, headers=hdr).json()["ok"]
-        tokens = {s["name"]: s["url"].rsplit("/", 1)[1] for s in c.get(f"/api/teacher/{tt}").json()["students"]}
-        st, other = tokens["Eva"], tokens["Jan"]
-        # osobní stránka
-        home = c.get(f"/api/admin/students/{eva}", headers=hdr).json()["student"]["url"].rsplit("/", 1)[1]
-        assert [x["token"] for x in c.get(f"/api/pupil/{home}").json()["assignments"]] == [st]
-        assert c.get("/api/pupil/xxx").status_code == 404
+        assert c.post(f"/api/admin/students/{jan}/assignments", data={"assignment_id": d["available"][0]["id"]}).json()["ok"]
+        def as_user(creds):
+            assert login(creds["username"], creds["password"]).status_code == 200
 
+        def as_teacher():
+            as_user({"username": "admin", "password": "zus"})
+
+        # ukázka od učitele
+        assert c.post(f"/api/teacher/{tt}/sample", files={"audio": ("x.wav", b"x" * 2000)}).status_code == 400
+        with open(os.path.join(RECS, "03_cisty_valcik.wav"), "rb") as f:
+            assert c.post(f"/api/teacher/{tt}/sample", files={"audio": ("u.wav", f)}).status_code == 200
+
+        as_user(jan_login)
+        other = c.get("/api/home").json()["assignments"][0]["token"]
+        as_user(eva_login)
+        [task] = c.get("/api/home").json()["assignments"]
+        st = task["token"]
+        assert (task["per_week"], task["practiced"], task["new_comments"]) == (5, [], 0)
         pub = c.get(f"/api/student/{st}").json()
-        assert "teacher_url" not in pub and "students" not in pub and pub["student"]["name"] == "Eva"
+        assert "teacher_token" not in pub and "students" not in pub and pub["student"]["name"] == "Eva"
+        assert pub["note"] == "Pomalu." and pub["has_sample"]
+        assert c.get(f"/api/student/{st}/sample").headers["content-type"] == "audio/mp4"
+        assert c.get(f"/api/teacher/{tt}").status_code == 403 and c.get(f"/api/teacher/{tt}/score").status_code == 404
+        assert c.get(f"/api/student/{other}").status_code == 404  # cizí zadání
         with open(os.path.join(RECS, "03_cisty_valcik.wav"), "rb") as f:
             sid = c.post(f"/api/student/{st}/submissions", files={"audio": ("n.wav", f, "audio/wav")}).json()["id"]
         for _ in range(120):
@@ -133,24 +157,50 @@ def test_api_flow(tmp_path, monkeypatch):
         assert s["status"] == "done", s
         assert s["result"]["summary"]["measures_to_fix"] == 0
         assert [x["id"] for x in c.get(f"/api/student/{st}").json()["submissions"]] == [sid]
+        assert len(c.get("/api/home").json()["assignments"][0]["practiced"]) == 1
+        assert c.post(f"/api/student/{st}/submissions/{sid}/star", data={"on": "true"}).status_code == 200
+        assert c.post(f"/api/teacher/{tt}/submissions/{sid}/comment", data={"text": "x"}).status_code == 403
         # druhý žák se k nahrávce nedostane
+        as_user(jan_login)
+        assert c.get(f"/api/student/{st}/submissions/{sid}").status_code == 404
+        assert c.post(f"/api/student/{other}/submissions/{sid}/star", data={"on": "true"}).status_code == 404
         assert c.get(f"/api/student/{other}").json()["submissions"] == []
         assert c.get(f"/api/student/{other}/submissions/{sid}").status_code == 404
         assert c.get(f"/api/student/{other}/submissions/{sid}/audio").status_code == 404
         assert c.get(f"/api/student/xxx/submissions/{sid}").status_code == 404
+        as_teacher()
         assert c.get(f"/api/teacher/{tt}").json()["submissions"][0]["student_name"] == "Eva"
+        # vybraná nahrávka čeká na komentář, žák ho pak vidí jako nový
+        assert [x["id"] for x in c.get("/api/admin/overview").json()["to_check"]] == [sid]
+        c.post(f"/api/teacher/{tt}/submissions/{sid}/comment", data={"text": "Pěkné!"})
+        assert c.get("/api/admin/overview").json()["to_check"] == []
+        as_user(eva_login)
+        assert c.get("/api/home").json()["assignments"][0]["new_comments"] == 1
+        mine = c.get(f"/api/student/{st}").json()["submissions"][0]
+        assert (mine["comment"], mine["starred"]) == ("Pěkné!", 1)
+        c.post(f"/api/student/{st}/submissions/{sid}/seen")
+        assert c.get("/api/home").json()["assignments"][0]["new_comments"] == 0
+        # nové heslo od učitele odhlásí žáka a staré přestane platit
+        eva_cookie = c.cookies["zus_session"]
+        as_teacher()
+        new = c.post(f"/api/admin/students/{eva}/login").json()
+        assert new["username"] == eva_login["username"] == "eva"
+        assert login(**eva_login).status_code == 401 and login(**new).status_code == 200
+        assert appmod.db.session_account(appmod.auth.token_hash(eva_cookie)) is None
+        as_teacher()
         assert c.get(f"/api/teacher/{tt}/submissions/{sid}/audio").status_code == 200
 
-        o = c.get("/api/admin/overview", headers=hdr).json()
+        o = c.get("/api/admin/overview").json()
         assert o["stats"] == {"assignments": 1, "submissions": 1, "week": 1, "pending": 0, "failed": 0}
         assert o["recent"][0]["student_name"] == "Eva" and o["recent"][0]["measures_to_fix"] == 0
-        assert [(x["name"], x["n_submissions"]) for x in o["students"]] == [("Eva", 1), ("Jan", 0)]
+        assert [(x["name"], x["n_submissions"]) for x in o["students"]] == [("Eva", 1), ("Jan", 0), ("Matěj (ukázka)", 0)]
         assert o["students"][0]["total_s"] > 20
 
         # změna přísnosti přehodnotí nahrávky
         assert c.post(f"/api/teacher/{tt}/settings", data={"preset": "x"}).status_code == 400
         assert c.post(f"/api/teacher/{tt}/settings", data={"preset": "strict", "skip": ["pitch", "rhythm", "tempo"]}).status_code == 400
         assert c.post(f"/api/teacher/{tt}/settings", data={"preset": "relaxed", "skip": ["rhythm"]}).json() == {"requeued": 1}
+        assert c.post(f"/api/teacher/{tt}/settings", data={"preset": "relaxed", "skip": ["rhythm"], "note": "Jen vzkaz"}).json() == {"requeued": 0}
         for _ in range(120):
             s = c.get(f"/api/teacher/{tt}/submissions/{sid}").json()
             if s["status"] in ("done", "failed"):
@@ -164,23 +214,33 @@ def test_api_flow(tmp_path, monkeypatch):
         aid = o["assignments"][0]["id"]
         sdir = tmp_path / "assignments" / aid / "submissions"
         assert any(sdir.iterdir())
-        assert c.delete(f"/api/admin/students/{eva}", headers=hdr).json()["ok"]
+        assert c.delete(f"/api/admin/students/{eva}").json()["ok"]
         assert not any(sdir.iterdir())
         assert c.get(f"/api/teacher/{tt}").json()["submissions"] == []
         assert c.get(f"/api/student/{st}").status_code == 404
-        assert c.delete(f"/api/admin/assignments/{aid}", headers=hdr).json()["ok"]
+        assert c.delete(f"/api/admin/assignments/{aid}").json()["ok"]
         assert c.get(f"/api/teacher/{tt}").status_code == 404
         assert not (tmp_path / "assignments" / aid).exists()
 
-        # ukázka: 2 žáci, čistá nahrávka bez chyb, ostatní s chybou
-        assert c.post("/api/admin/demo", headers=hdr).json()["ok"]
+        # ukázka: čistá nahrávka bez chyb, ostatní s chybou
+        assert c.post("/api/admin/demo").json()["ok"]
         for _ in range(240):
-            o = c.get("/api/admin/overview", headers=hdr).json()
+            o = c.get("/api/admin/overview").json()
             if not o["stats"]["pending"]:
                 break
             time.sleep(0.5)
         assert [r["status"] for r in o["recent"]] == ["done"] * 4, o["recent"]
         assert sorted(bool(r["measures_to_fix"]) for r in o["recent"]) == [False, True, True, True], o["recent"]
+        assert len(o["students"]) == 2  # ukázka patří výchozímu Matějovi
+
+        # změna hesla a brzda proti hádání
+        assert c.post("/api/me/password", data={"old": "x", "new": "dlouheheslo"}).status_code == 400
+        assert c.post("/api/me/password", data={"old": "zus", "new": "abc"}).status_code == 400
+        assert c.post("/api/me/password", data={"old": "zus", "new": "dlouheheslo"}).status_code == 200
+        assert c.get("/api/me").json()["default_password"] is False
+        assert login("admin", "zus").status_code == 401
+        assert [login("admin", "x").status_code for _ in range(10)][-1] == 429
+        assert login("admin", "dlouheheslo").status_code == 429
 
 
 def test_old_db_migration(tmp_path):

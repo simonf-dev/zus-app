@@ -45,6 +45,15 @@ export function ratingFields(a?: Assignment): HTMLElement[] {
   ];
 }
 
+/** Doporučení žákovi: jak často hrát a vzkaz. */
+export function planFields(a?: Assignment): HTMLElement[] {
+  const days = h("select", { name: "per_week" }, ...["Neurčeno", "1 den v týdnu", "2 dny v týdnu", "3 dny v týdnu", "4 dny v týdnu", "5 dní v týdnu", "6 dní v týdnu", "Každý den"].map((l, i) => h("option", { value: i, selected: i === (a?.per_week ?? 0) }, l)));
+  return [
+    h("label", {}, "Jak často hrát", days),
+    h("label", {}, "Vzkaz k úkolu", h("textarea", { name: "note", rows: 3, maxlength: 1000, placeholder: "Na co si dát pozor, jak cvičit…" }, a?.note ?? "")),
+  ];
+}
+
 export function ratingData(form: HTMLFormElement): FormData {
   const fd = new FormData(form);
   for (const k of ["tempo_bpm", "cents_ok", "cents_err", "library"]) if (!fd.get(k)) fd.delete(k);

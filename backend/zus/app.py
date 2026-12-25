@@ -2,9 +2,9 @@
 
 Spuštění:  uvicorn zus.app:app --host 0.0.0.0 --port 8000
 Proměnné:  ZUS_DATA_DIR (./data), ZUS_WORKERS (1), ZUS_STATIC_DIR (../frontend/dist),
-           ZUS_ADMIN_KEY (klíč správce: přehled, žáci, zakládání úkolů; bez něj se vygeneruje do DATA_DIR/admin_key
-           a vypíše do logu při startu),
            ZUS_PITCH_BACKEND (auto|crepe|pyin), ZUS_CREPE_MODEL (tiny|full)
+
+Účty: při prvním startu vznikne učitel `admin` a žák `zak`, oba s heslem DEFAULT_PASSWORD. Heslo se mění v appce.
 """
 
 from __future__ import annotations
@@ -22,11 +22,11 @@ from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
-from urllib.parse import unquote
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
+from . import auth
 from .db import DB
 from .evaluate import CHECKS, PRESETS
 
@@ -43,9 +43,13 @@ LIBRARY_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "li
 with open(os.path.join(LIBRARY_DIR, "index.json"), encoding="utf-8") as _f:
     LIBRARY = {p["id"]: p for p in json.load(_f)}  # volné skladby přibalené k aplikaci
 DEMO = {  # žák -> (nahrávka, před kolika dny)
-    "Anička (ukázka)": [("4-mix.m4a", 5), ("1-ciste.m4a", 1)],
-    "Matěj (ukázka)": [("3-rytmus.m4a", 3), ("2-intonace.m4a", 0)],
+    "Matěj (ukázka)": [("4-mix.m4a", 5), ("3-rytmus.m4a", 3), ("1-ciste.m4a", 1), ("2-intonace.m4a", 0)],
 }
+DEFAULT_PASSWORD = "zus"
+DEFAULT_STUDENT = "Matěj (ukázka)"
+SESSION_COOKIE = "zus_session"
+SESSION_DAYS = 180
+MIN_PASSWORD = 6
 MAX_AUDIO_BYTES = 60 * 1024 * 1024
 MAX_SCORE_BYTES = 10 * 1024 * 1024
 AUDIO_EXT = {".webm", ".ogg", ".oga", ".opus", ".wav", ".m4a", ".mp4", ".mp3", ".aac", ".flac"}
@@ -53,25 +57,24 @@ AUDIO_EXT = {".webm", ".ogg", ".oga", ".opus", ".wav", ".m4a", ".mp4", ".mp3", "
 db = DB(os.path.join(DATA_DIR, "zus.sqlite"))
 
 
-def _load_admin_key() -> str:
-    key = os.environ.get("ZUS_ADMIN_KEY", "").strip()
-    if key:
-        return key
-    path = os.path.join(DATA_DIR, "admin_key")
-    try:
-        with open(path, encoding="utf-8") as f:
-            key = f.read().strip()
-    except FileNotFoundError:
-        pass
-    if not key:
-        key = secrets.token_urlsafe(16)
-        with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-            f.write(key)
-    log.info("Klíč do přehledu /admin: %s", key)
-    return key
+def _seed_accounts() -> None:
+    """První start: učitel a jeden žák s výchozím heslem."""
+    if db.account_by("role", "teacher"):
+        return
+    db.create_account(uuid.uuid4().hex, "admin", auth.hash_password(DEFAULT_PASSWORD), "teacher", is_default=True)
+    st = db.student_by("name", DEFAULT_STUDENT)
+    student_id = st["id"] if st else _new_student(DEFAULT_STUDENT)
+    db.create_account(uuid.uuid4().hex, "zak", auth.hash_password(DEFAULT_PASSWORD), "student", student_id, is_default=True)
+    log.info("založeny účty admin a zak s výchozím heslem")
 
 
-ADMIN_KEY = _load_admin_key()
+def _new_student(name: str) -> str:
+    sid = uuid.uuid4().hex
+    db.create_student(sid, name, secrets.token_urlsafe(16))
+    return sid
+
+
+_seed_accounts()
 
 
 # ---------------------------------------------------------------------------
@@ -192,11 +195,84 @@ app = FastAPI(title="ZUŠ cvičení", lifespan=lifespan)
 
 @app.middleware("http")
 async def privacy_headers(request: Request, call_next):
-    """Přístupové tokeny jsou v URL: neposílat je v Refereru a neindexovat."""
+    """Adresy stránek neposílat v Refereru a neindexovat."""
     resp = await call_next(request)
     resp.headers["Referrer-Policy"] = "no-referrer"
     resp.headers["X-Robots-Tag"] = "noindex"
     return resp
+
+
+# ---------------------------------------------------------------------------
+# Přihlášení
+# ---------------------------------------------------------------------------
+
+brake = auth.LoginBrake()
+
+
+def _session_hash(request: Request) -> str:
+    return auth.token_hash(request.cookies.get(SESSION_COOKIE, ""))
+
+
+def _user(request: Request) -> dict:
+    acc = db.session_account(_session_hash(request))
+    if acc is None:
+        raise HTTPException(401, "Přihlaste se.")
+    return acc
+
+
+def _teacher(user: dict = Depends(_user)) -> dict:
+    if user["role"] != "teacher":
+        raise HTTPException(403, "Tohle může jen učitel.")
+    return user
+
+
+def _me(acc: dict) -> dict:
+    st = db.student_by("id", acc["student_id"]) if acc["student_id"] else None
+    return {"username": acc["username"], "role": acc["role"], "name": st["name"] if st else None, "default_password": bool(acc["is_default"])}
+
+
+@app.post("/api/login")
+def login(request: Request, response: Response, username: str = Form(...), password: str = Form(...)):
+    ip = request.client.host if request.client else ""
+    if brake.blocked(ip):
+        raise HTTPException(429, "Moc špatných pokusů. Zkuste to za pár minut.")
+    acc = db.account_by("username", auth.username_from(username))
+    # u neznámého jména se heslo ověřuje taky, ať se z doby odpovědi nepozná, které účty existují
+    if not auth.check_password(password.strip(), acc["password"] if acc else _DUMMY_HASH) or acc is None:
+        brake.failed(ip)
+        raise HTTPException(401, "Špatné jméno nebo heslo.")
+    brake.ok(ip)
+    token = secrets.token_urlsafe(32)
+    expires = (datetime.now(timezone.utc) + timedelta(days=SESSION_DAYS)).isoformat(timespec="seconds")
+    db.create_session(auth.token_hash(token), acc["id"], expires)
+    response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_DAYS * 86400, httponly=True, samesite="lax", secure=request.url.scheme == "https")
+    return _me(acc)
+
+
+_DUMMY_HASH = auth.hash_password(secrets.token_hex(8))
+
+
+@app.post("/api/logout")
+def logout(request: Request, response: Response):
+    db.delete_session(_session_hash(request))
+    response.delete_cookie(SESSION_COOKIE)
+    return {"ok": True}
+
+
+@app.get("/api/me")
+def me(user: dict = Depends(_user)):
+    return _me(user)
+
+
+@app.post("/api/me/password")
+def change_password(request: Request, old: str = Form(...), new: str = Form(...), user: dict = Depends(_user)):
+    if not auth.check_password(old.strip(), user["password"]):
+        raise HTTPException(400, "Současné heslo nesedí.")
+    new = new.strip()
+    if len(new) < MIN_PASSWORD:
+        raise HTTPException(400, f"Nové heslo musí mít aspoň {MIN_PASSWORD} znaků.")
+    db.set_password(user["id"], auth.hash_password(new), keep_session=_session_hash(request))
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------------------
@@ -223,8 +299,7 @@ def _read_score_upload(name: str, data: bytes) -> bytes:
     return data
 
 
-def _public(a: dict, request: Request, teacher: bool) -> dict:
-    base = str(request.base_url).rstrip("/")
+def _public(a: dict, teacher: bool) -> dict:
     out = {
         "title": a["title"],
         "tempo_bpm": a["tempo_bpm"],
@@ -232,21 +307,18 @@ def _public(a: dict, request: Request, teacher: bool) -> dict:
         "preset": a["preset"],
         "thresholds": a["thresholds"],
         "n_notes": a["n_notes"],
+        "per_week": a["per_week"],
+        "note": a["note"],
+        "has_sample": bool(a["sample_path"]),
         "created_at": a["created_at"],
     }
     if teacher:
-        out["teacher_url"] = f"{base}/ucitel/{a['teacher_token']}"
         out["teacher_token"] = a["teacher_token"]
-        out["students"] = [{"id": p["student_id"], "name": p["student_name"], "url": f"{base}/zak/{p['token']}"} for p in db.assigned("assignment_id", a["id"])]
+        out["students"] = [{"id": p["student_id"], "name": p["student_name"]} for p in db.assigned("assignment_id", a["id"])]
     return out
 
 
-def _admin(x_admin_key: str = Header("")) -> None:
-    if not secrets.compare_digest(unquote(x_admin_key).encode(), ADMIN_KEY.encode()):
-        raise HTTPException(401, "Neplatný klíč.")
-
-
-@app.get("/api/library")
+@app.get("/api/library", dependencies=[Depends(_teacher)])
 def library_list():
     return list(LIBRARY.values())
 
@@ -256,9 +328,8 @@ def presets():
     return PRESETS
 
 
-@app.post("/api/assignments", dependencies=[Depends(_admin)])
+@app.post("/api/assignments", dependencies=[Depends(_teacher)])
 async def create_assignment(
-    request: Request,
     title: str = Form(...),
     musicxml: UploadFile | None = File(None),
     library: str = Form(""),
@@ -268,6 +339,9 @@ async def create_assignment(
     cents_err: float | None = Form(None),
     skip: list[str] = Form([]),
     students: list[str] = Form([]),
+    per_week: int = Form(0),
+    note: str = Form(""),
+    sample: UploadFile | None = File(None),
 ):
     title = title.strip()[:200]
     if not title:
@@ -290,11 +364,46 @@ async def create_assignment(
             xml = _read_score_upload(musicxml.filename or "", raw)
         except Exception:
             raise HTTPException(400, "Soubor .mxl se nepodařilo rozbalit.")
-    aid = await asyncio.to_thread(_store_assignment, title, xml, tempo_bpm, preset, th)
+    plan = _plan(per_week, note)
+    aid = await asyncio.to_thread(_store_assignment, title, xml, tempo_bpm, preset, th, plan)
+    if sample is not None and sample.filename:
+        try:
+            await _store_sample(db.assignment_by("id", aid), sample)
+        except HTTPException:
+            _delete_assignment(db.assignment_by("id", aid))
+            raise
     for student_id in students:
         if db.student_by("id", student_id):
             db.assign(aid, student_id, secrets.token_urlsafe(16))
-    return _public(db.assignment_by("id", aid), request, teacher=True)
+    return _public(db.assignment_by("id", aid), teacher=True)
+
+
+def _plan(per_week: int, note: str) -> dict:
+    """Doporučení žákovi: kolik dní v týdnu hrát a vzkaz."""
+    if not 0 <= per_week <= 7:
+        raise HTTPException(400, "Počet dní v týdnu musí být 0 až 7.")
+    return {"per_week": per_week or None, "note": note.strip()[:1000]}
+
+
+async def _store_sample(a: dict, audio: UploadFile) -> None:
+    """Ukázka od učitele: převede se do formátu, který přehraje každý mobil."""
+    from .audio import transcode_for_playback
+
+    adir = os.path.dirname(a["musicxml_path"])
+    raw = os.path.join(adir, f"sample-{uuid.uuid4().hex}")
+    dst = raw + ".m4a"
+    try:
+        await _save_upload(audio, raw)
+        await asyncio.to_thread(transcode_for_playback, raw, dst)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(400, "Ukázku se nepodařilo přečíst jako zvuk.")
+    finally:
+        _remove_audio(raw)
+    db.set_sample(a["id"], dst)
+    if a["sample_path"]:
+        _remove_audio(a["sample_path"])
 
 
 def _thresholds(preset: str, cents_ok: float | None = None, cents_err: float | None = None, skip: list[str] | None = None) -> dict:
@@ -313,7 +422,7 @@ def _thresholds(preset: str, cents_ok: float | None = None, cents_err: float | N
     return th
 
 
-def _store_assignment(title: str, xml: bytes, tempo_bpm: float | None, preset: str, th: dict) -> str:
+def _store_assignment(title: str, xml: bytes, tempo_bpm: float | None, preset: str, th: dict, plan: dict | None = None) -> str:
     """Uloží noty a založí úkol, vrací jeho id."""
     aid = uuid.uuid4().hex
     adir = os.path.join(DATA_DIR, "assignments", aid)
@@ -347,54 +456,72 @@ def _store_assignment(title: str, xml: bytes, tempo_bpm: float | None, preset: s
         student_token=secrets.token_urlsafe(16),
         teacher_token=secrets.token_urlsafe(20),
         n_notes=len(sc.notes),
+        **(plan or {}),
     )
     db.create_assignment(**a)
     return aid
 
 
-def _assignment(role: str, token: str) -> dict:
-    if role == "student" and (pair := db.assigned("token", token)):
-        a = db.assignment_by("id", pair[0]["assignment_id"])
-        return {**a, "student": pair[0]}
-    a = db.assignment_by("teacher_token" if role == "teacher" else "student_token", token)
-    if a is None:
-        raise HTTPException(404, "Úkol neexistuje.")
-    return a
+def _assignment(role: str, token: str, user: dict = Depends(_user)) -> dict:
+    """Úkol podle odkazu. Žák se dostane jen ke svému zadání, učitel ke všem."""
+    if role == "teacher" and user["role"] == "teacher":
+        if a := db.assignment_by("teacher_token", token):
+            return a
+    elif role == "student" and (pair := db.assigned("token", token)):
+        if user["role"] == "teacher" or pair[0]["student_id"] == user["student_id"]:
+            return {**db.assignment_by("id", pair[0]["assignment_id"]), "student": pair[0]}
+    raise HTTPException(404, "Úkol neexistuje.")
+
+
+def _student_task(token: str, user: dict = Depends(_user)) -> dict:
+    return _assignment("student", token, user)
+
+
+def _teacher_task(token: str, user: dict = Depends(_teacher)) -> dict:
+    return _assignment("teacher", token, user)
 
 
 @app.get("/api/student/{token}")
-def student_assignment(token: str, request: Request):
-    a = _assignment("student", token)
-    out = _public(a, request, teacher=False)
-    if p := a.get("student"):
-        out["student"] = {"name": p["student_name"], "home_token": p["home_token"]}
-        out["submissions"] = [s for s in db.submissions(a["id"]) if s["student_id"] == p["student_id"]]
-    return out
+def student_assignment(a: dict = Depends(_student_task)):
+    p = a["student"]
+    return {
+        **_public(a, teacher=False),
+        "student": {"name": p["student_name"]},
+        "submissions": [s for s in db.submissions(a["id"]) if s["student_id"] == p["student_id"]],
+    }
 
 
-@app.get("/api/pupil/{token}")
-def pupil_home(token: str):
-    """Osobní stránka žáka: všechny jeho úkoly."""
-    st = db.student_by("token", token)
-    if st is None:
-        raise HTTPException(404, "Odkaz neplatí.")
-    keys = ("token", "title", "tempo_bpm", "n_submissions", "last_submission_at")
-    return {"name": st["name"], "assignments": [{k: p[k] for k in keys} for p in db.assigned("student_id", st["id"])]}
+@app.get("/api/home")
+def pupil_home(user: dict = Depends(_user)):
+    """Domovská stránka žáka: všechny jeho úkoly."""
+    if not user["student_id"]:
+        raise HTTPException(403, "Tohle je stránka žáka.")
+    st = db.student_by("id", user["student_id"])
+    times = db.practice_times(st["id"])
+    keys = ("token", "title", "tempo_bpm", "n_submissions", "last_submission_at", "per_week", "new_comments")
+    return {"name": st["name"], "assignments": [{**{k: p[k] for k in keys}, "practiced": times.get(p["assignment_id"], [])} for p in db.assigned("student_id", st["id"])]}
 
 
 @app.get("/api/teacher/{token}")
-def teacher_assignment(token: str, request: Request):
-    a = _assignment("teacher", token)
-    out = _public(a, request, teacher=True)
-    out["submissions"] = db.submissions(a["id"])
-    return out
+def teacher_assignment(a: dict = Depends(_teacher_task)):
+    return {**_public(a, teacher=True), "submissions": db.submissions(a["id"])}
 
 
 @app.post("/api/teacher/{token}/settings")
-async def assignment_settings(token: str, preset: str = Form(...), cents_ok: float | None = Form(None), cents_err: float | None = Form(None), skip: list[str] = Form([])):
-    """Změní přísnost úkolu a znovu vyhodnotí všechny jeho nahrávky."""
-    a = _assignment("teacher", token)
-    db.set_assignment_rating(a["id"], preset, _thresholds(preset, cents_ok, cents_err, skip))
+async def assignment_settings(
+    preset: str = Form(...),
+    cents_ok: float | None = Form(None),
+    cents_err: float | None = Form(None),
+    skip: list[str] = Form([]),
+    per_week: int = Form(0),
+    note: str = Form(""),
+    a: dict = Depends(_teacher_task),
+):
+    """Změní nastavení úkolu; když se změnila přísnost, znovu vyhodnotí jeho nahrávky."""
+    th = _thresholds(preset, cents_ok, cents_err, skip)
+    db.set_assignment_rating(a["id"], preset, th, **_plan(per_week, note))
+    if preset == a["preset"] and th == _current_thresholds(a):
+        return {"requeued": 0}
     subs = db.submissions(a["id"])
     for s in subs:
         db.set_status(s["id"], "queued")
@@ -402,16 +529,30 @@ async def assignment_settings(token: str, preset: str = Form(...), cents_ok: flo
     return {"requeued": len(subs)}
 
 
+@app.post("/api/teacher/{token}/sample")
+async def set_sample(audio: UploadFile = File(...), a: dict = Depends(_teacher_task)):
+    await _store_sample(a, audio)
+    return {"ok": True}
+
+
+@app.delete("/api/teacher/{token}/sample")
+def delete_sample(a: dict = Depends(_teacher_task)):
+    db.set_sample(a["id"], None)
+    if a["sample_path"]:
+        _remove_audio(a["sample_path"])
+    return {"ok": True}
+
+
+@app.get("/api/{role}/{token}/sample")
+def sample_file(a: dict = Depends(_assignment)):
+    if not a["sample_path"] or not os.path.exists(a["sample_path"]):
+        raise HTTPException(404, "Úkol nemá ukázku.")
+    return FileResponse(a["sample_path"], media_type="audio/mp4")
+
+
 @app.get("/api/{role}/{token}/score")
-def score_file(role: str, token: str):
-    a = _assignment(_role(role), token)
+def score_file(a: dict = Depends(_assignment)):
     return FileResponse(a["musicxml_path"], media_type="application/vnd.recordare.musicxml+xml")
-
-
-def _role(role: str) -> str:
-    if role not in ("student", "teacher"):
-        raise HTTPException(404)
-    return role
 
 
 # ---------------------------------------------------------------------------
@@ -420,8 +561,7 @@ def _role(role: str) -> str:
 
 
 @app.post("/api/student/{token}/submissions")
-async def upload(token: str, audio: UploadFile = File(...)):
-    a = _assignment("student", token)
+async def upload(audio: UploadFile = File(...), a: dict = Depends(_student_task)):
     ext = os.path.splitext(audio.filename or "")[1].lower()
     if ext not in AUDIO_EXT:
         ct = (audio.content_type or "").split(";")[0]
@@ -430,33 +570,38 @@ async def upload(token: str, audio: UploadFile = File(...)):
     sdir = os.path.join(DATA_DIR, "assignments", a["id"], "submissions")
     os.makedirs(sdir, exist_ok=True)
     path = os.path.join(sdir, sid + ext)
+    await _save_upload(audio, path)
+    db.create_submission(sid, a["id"], path, a["student"]["student_id"])
+    worker.submit(sid)
+    return {"id": sid, "status": "queued"}
+
+
+async def _save_upload(audio: UploadFile, path: str) -> None:
     size = 0
     with open(path, "wb") as f:
         while chunk := await audio.read(1 << 20):
             size += len(chunk)
             if size > MAX_AUDIO_BYTES:
-                f.close()
-                os.remove(path)
-                raise HTTPException(413, "Nahrávka je příliš dlouhá.")
+                break
             f.write(chunk)
+    if size > MAX_AUDIO_BYTES:
+        os.remove(path)
+        raise HTTPException(413, "Nahrávka je příliš dlouhá.")
     if size < 1000:
         os.remove(path)
         raise HTTPException(400, "Nahrávka je prázdná.")
-    db.create_submission(sid, a["id"], path, a["student"]["student_id"] if a.get("student") else None)
-    worker.submit(sid)
-    return {"id": sid, "status": "queued"}
 
 
-def _submission(a: dict, sid: str) -> dict | None:
-    """Nahrávka úkolu; žák s osobním odkazem se dostane jen ke svým."""
+def _submission(a: dict, sid: str) -> dict:
+    """Nahrávka úkolu; v zadání jednoho žáka jen ta jeho."""
     s = db.submission(sid, a["id"])
-    if s and a.get("student") and s["student_id"] != a["student"]["student_id"]:
-        return None
+    if s is None or (a.get("student") and s["student_id"] != a["student"]["student_id"]):
+        raise HTTPException(404, "Nahrávka neexistuje.")
     return s
 
 
 def _sub_public(s: dict) -> dict:
-    out = {k: s[k] for k in ("id", "created_at", "status", "error", "summary", "duration_s")}
+    out = {k: s[k] for k in ("id", "created_at", "status", "error", "summary", "duration_s", "comment", "starred")}
     out["result"] = s.get("result")
     if s["status"] in ("queued", "processing"):
         out["queue_position"] = worker.queue.qsize()
@@ -464,19 +609,37 @@ def _sub_public(s: dict) -> dict:
 
 
 @app.get("/api/{role}/{token}/submissions/{sid}")
-def submission(role: str, token: str, sid: str):
-    a = _assignment(_role(role), token)
+def submission(sid: str, a: dict = Depends(_assignment)):
+    return _sub_public(_submission(a, sid))
+
+
+@app.post("/api/student/{token}/submissions/{sid}/seen")
+def comment_seen(sid: str, a: dict = Depends(_student_task), user: dict = Depends(_user)):
+    """Žák si přečetl komentář (když se dívá učitel, zůstane nepřečtený)."""
+    if user["role"] == "student":
+        db.comment_seen(_submission(a, sid)["id"])
+    return {"ok": True}
+
+
+@app.post("/api/student/{token}/submissions/{sid}/star")
+def star(sid: str, on: bool = Form(...), a: dict = Depends(_student_task)):
+    """Žák vybere nejlepší nahrávku ke kontrole; na úkol je jen jedna."""
     s = _submission(a, sid)
-    if s is None:
-        raise HTTPException(404, "Nahrávka neexistuje.")
-    return _sub_public(s)
+    db.set_star(s["id"], a["id"], a["student"]["student_id"], on)
+    return {"ok": True}
+
+
+@app.post("/api/teacher/{token}/submissions/{sid}/comment")
+def comment(sid: str, text: str = Form(""), a: dict = Depends(_teacher_task)):
+    s = _submission(a, sid)
+    db.set_comment(s["id"], text.strip()[:2000] or None)
+    return {"ok": True}
 
 
 @app.get("/api/{role}/{token}/submissions/{sid}/audio")
-def submission_audio(role: str, token: str, sid: str):
-    a = _assignment(_role(role), token)
+def submission_audio(sid: str, a: dict = Depends(_assignment)):
     s = _submission(a, sid)
-    if s is None or not os.path.exists(s["audio_path"]):
+    if not os.path.exists(s["audio_path"]):
         raise HTTPException(404)
     play = playback_path(s["audio_path"])
     if os.path.exists(play):
@@ -487,11 +650,8 @@ def submission_audio(role: str, token: str, sid: str):
 
 
 @app.delete("/api/teacher/{token}/submissions/{sid}")
-def delete_submission(token: str, sid: str):
-    a = _assignment("teacher", token)
+def delete_submission(sid: str, a: dict = Depends(_teacher_task)):
     s = _submission(a, sid)
-    if s is None:
-        raise HTTPException(404)
     _remove_audio(s["audio_path"])
     db.delete_submission(sid)
     return {"ok": True}
@@ -506,30 +666,43 @@ def _remove_audio(path: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Přehled (admin)
+# Přehled učitele
 # ---------------------------------------------------------------------------
 
 
-def _student_public(s: dict, request: Request) -> dict:
-    out = {k: v for k, v in s.items() if k != "token"}
-    out["url"] = f"{str(request.base_url).rstrip('/')}/moje/{s['token']}"
-    return out
+def _student_public(s: dict) -> dict:
+    return {k: v for k, v in s.items() if k != "token"}
 
 
-@app.post("/api/admin/students", dependencies=[Depends(_admin)])
+def _issue_login(student: dict) -> dict:
+    """Založí žákovi účet, nebo mu dá nové heslo. Heslo se vrací jen teď, uložený je jen otisk."""
+    password = auth.new_password()
+    acc = db.account_by("student_id", student["id"])
+    if acc:
+        db.set_password(acc["id"], auth.hash_password(password))
+        return {"username": acc["username"], "password": password}
+    base = auth.username_from(student["name"]) or "zak"
+    username, n = base, 2
+    while db.account_by("username", username):
+        username, n = f"{base}{n}", n + 1
+    db.create_account(uuid.uuid4().hex, username, auth.hash_password(password), "student", student["id"])
+    return {"username": username, "password": password}
+
+
+@app.post("/api/admin/students", dependencies=[Depends(_teacher)])
 def admin_create_student(name: str = Form(...)):
     name = " ".join(name.split())[:100]
     if not name:
         raise HTTPException(400, "Chybí jméno žáka.")
     if db.student_by("name", name):
         raise HTTPException(400, "Žák s tímto jménem už existuje.")
-    return {"id": _new_student(name)}
+    st = db.student_by("id", _new_student(name))
+    return {"id": st["id"], "login": _issue_login(st)}
 
 
-def _new_student(name: str) -> str:
-    sid = uuid.uuid4().hex
-    db.create_student(sid, name, secrets.token_urlsafe(16))
-    return sid
+@app.post("/api/admin/students/{sid}/login", dependencies=[Depends(_teacher)])
+def admin_new_login(sid: str):
+    return _issue_login(_student(sid))
 
 
 def _student(sid: str) -> dict:
@@ -539,20 +712,24 @@ def _student(sid: str) -> dict:
     return s
 
 
-@app.get("/api/admin/students/{sid}", dependencies=[Depends(_admin)])
-def admin_student(sid: str, request: Request):
+@app.get("/api/admin/students/{sid}", dependencies=[Depends(_teacher)])
+def admin_student(sid: str):
     s = _student(sid)
+    acc = db.account_by("student_id", sid)
+    times = db.practice_times(sid)
     mine = db.assigned("student_id", sid)
     ids = {p["assignment_id"] for p in mine}
     return {
-        "student": _student_public(s, request),
-        "assignments": [{"title": p["title"], "tempo_bpm": p["tempo_bpm"], "teacher_token": p["teacher_token"], "n_submissions": p["n_submissions"], "last_submission_at": p["last_submission_at"]} for p in mine],
+        "student": {**_student_public(s), "username": acc["username"] if acc else None},
+        "assignments": [
+            {**{k: p[k] for k in ("title", "tempo_bpm", "preset", "per_week", "teacher_token", "n_submissions", "last_submission_at")}, "practiced": times.get(p["assignment_id"], [])} for p in mine
+        ],
         "available": [{"id": a["id"], "title": a["title"]} for a in db.assignments() if a["id"] not in ids],
         "submissions": db.submission_list(student_id=sid),
     }
 
 
-@app.post("/api/admin/students/{sid}/assignments", dependencies=[Depends(_admin)])
+@app.post("/api/admin/students/{sid}/assignments", dependencies=[Depends(_teacher)])
 def admin_assign(sid: str, assignment_id: str = Form(...)):
     _student(sid)
     if db.assignment_by("id", assignment_id) is None:
@@ -561,7 +738,7 @@ def admin_assign(sid: str, assignment_id: str = Form(...)):
     return {"ok": True}
 
 
-@app.delete("/api/admin/students/{sid}", dependencies=[Depends(_admin)])
+@app.delete("/api/admin/students/{sid}", dependencies=[Depends(_teacher)])
 def admin_delete_student(sid: str):
     _student(sid)
     for path in db.delete_student(sid):
@@ -569,19 +746,19 @@ def admin_delete_student(sid: str):
     return {"ok": True}
 
 
-@app.get("/api/admin/overview", dependencies=[Depends(_admin)])
-def admin_overview(request: Request):
+@app.get("/api/admin/overview", dependencies=[Depends(_teacher)])
+def admin_overview():
     assignments = []
     for a in db.assignments():
-        out = _public(a, request, teacher=True)
+        out = _public(a, teacher=True)
         out.update(id=a["id"], n_submissions=a["n_submissions"], last_submission_at=a["last_submission_at"])
         assignments.append(out)
-    return {"stats": db.stats(), "assignments": assignments, "recent": db.submission_list(limit=20), "students": [_student_public(s, request) for s in db.students()]}
+    return {"stats": db.stats(), "assignments": assignments, "to_check": db.submission_list(to_check=True), "recent": db.submission_list(limit=20), "students": [_student_public(s) for s in db.students()]}
 
 
-@app.post("/api/admin/demo", dependencies=[Depends(_admin)])
+@app.post("/api/admin/demo", dependencies=[Depends(_teacher)])
 async def admin_demo():
-    """Založí ukázkový úkol a dva žáky se syntetickými nahrávkami (data nahrání jsou smyšlená)."""
+    """Založí ukázkový úkol a žáka se syntetickými nahrávkami (data nahrání jsou smyšlená)."""
     with open(os.path.join(DEMO_DIR, "valcik.musicxml"), "rb") as f:
         aid = await asyncio.to_thread(_store_assignment, "Ukázka: Valčík a moll", f.read(), None, "beginner", _thresholds("beginner"))
     sdir = os.path.join(DATA_DIR, "assignments", aid, "submissions")
@@ -600,14 +777,18 @@ async def admin_demo():
     return {"ok": True}
 
 
-@app.delete("/api/admin/assignments/{aid}", dependencies=[Depends(_admin)])
+@app.delete("/api/admin/assignments/{aid}", dependencies=[Depends(_teacher)])
 def admin_delete_assignment(aid: str):
     a = db.assignment_by("id", aid)
     if a is None:
         raise HTTPException(404, "Úkol neexistuje.")
+    _delete_assignment(a)
+    return {"ok": True}
+
+
+def _delete_assignment(a: dict) -> None:
     db.delete_assignment(a["id"])
     _rmtree(os.path.dirname(a["musicxml_path"]))
-    return {"ok": True}
 
 
 @app.get("/api/health")

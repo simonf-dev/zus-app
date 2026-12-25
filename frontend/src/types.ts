@@ -51,9 +51,11 @@ export interface Assignment {
   thresholds: { cents_ok: number; cents_err: number; skip?: string[]; custom?: boolean };
   n_notes: number;
   created_at: string;
-  teacher_url?: string;
-  students?: { id: string; name: string; url: string }[];
-  student?: { name: string; home_token: string };
+  per_week: number | null;
+  note: string | null;
+  has_sample: boolean;
+  students?: { id: string; name: string }[];
+  student?: { name: string };
   teacher_token?: string;
   submissions?: SubmissionSummary[];
 }
@@ -66,6 +68,9 @@ export interface SubmissionSummary {
   summary: string | null;
   duration_s: number | null;
   student_name?: string | null;
+  comment: string | null;
+  comment_seen?: number;
+  starred: number;
 }
 
 export interface Submission extends SubmissionSummary {
@@ -86,7 +91,7 @@ export interface Recording extends SubmissionSummary {
 export interface Student {
   id: string;
   name: string;
-  url: string;
+  username: string | null;
   created_at: string;
   n_submissions: number;
   total_s: number | null;
@@ -96,6 +101,7 @@ export interface Student {
 export interface Overview {
   stats: { assignments: number; submissions: number; week: number; pending: number; failed: number };
   assignments: (Assignment & { id: string; n_submissions: number; last_submission_at: string | null })[];
+  to_check: Recording[];
   recent: Recording[];
   students: Student[];
 }
@@ -105,18 +111,32 @@ interface AssignedTask {
   tempo_bpm: number;
   n_submissions: number;
   last_submission_at: string | null;
+  per_week: number | null;
+  practiced: string[];
 }
 
 export interface StudentDetail {
-  student: Pick<Student, "id" | "name" | "url" | "created_at">;
-  assignments: (AssignedTask & { teacher_token: string })[];
+  student: Pick<Student, "id" | "name" | "username" | "created_at">;
+  assignments: (AssignedTask & { teacher_token: string; preset: string })[];
   available: { id: string; title: string }[];
   submissions: Recording[];
 }
 
 export interface PupilHome {
   name: string;
-  assignments: (AssignedTask & { token: string })[];
+  assignments: (AssignedTask & { token: string; new_comments: number })[];
+}
+
+export interface Me {
+  username: string;
+  role: "teacher" | "student";
+  name: string | null;
+  default_password: boolean;
+}
+
+export interface Login {
+  username: string;
+  password: string;
 }
 
 export interface Piece {

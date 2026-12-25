@@ -1,11 +1,6 @@
-import { store } from "./dom";
-import type { Assignment, Overview, Piece, PupilHome, StudentDetail, Submission } from "./types";
+import type { Assignment, Login, Me, Overview, Piece, PupilHome, StudentDetail, Submission } from "./types";
 
 export type Role = "student" | "teacher";
-
-/** Klíč správce, zůstává v prohlížeči po přihlášení. */
-export const adminKey = store<string>("zus-admin-key", "");
-const keyHeader = () => ({ "X-Admin-Key": encodeURIComponent(adminKey.get()) });
 
 export class ApiError extends Error {
   constructor(
@@ -31,22 +26,39 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
   return r.json() as Promise<T>;
 }
 
-function admin<T = { ok: boolean }>(path: string, method = "GET", data?: Record<string, string>): Promise<T> {
-  return req<T>("/api/admin" + path, { method, headers: keyHeader(), body: data && new URLSearchParams(data) });
+function call<T = { ok: boolean }>(path: string, method = "GET", data?: Record<string, string>): Promise<T> {
+  return req<T>("/api" + path, { method, body: data && new URLSearchParams(data) });
 }
+const admin = <T = { ok: boolean }>(path: string, method?: string, data?: Record<string, string>) => call<T>("/admin" + path, method, data);
+const task = (role: Role, token: string, path = "") => `/${role}/${encodeURIComponent(token)}${path}`;
 
 export const api = {
+  me: () => call<Me>("/me"),
+  login: (username: string, password: string) => call<Me>("/login", "POST", { username, password }),
+  logout: () => call("/logout", "POST"),
+  changePassword: (old: string, next: string) => call("/me/password", "POST", { old, new: next }),
   overview: () => admin<Overview>("/overview"),
   createDemo: () => admin("/demo", "POST"),
   deleteAssignment: (id: string) => admin(`/assignments/${id}`, "DELETE"),
-  createStudent: (name: string) => admin<{ id: string }>("/students", "POST", { name }),
+  createStudent: (name: string) => admin<{ id: string; login: Login }>("/students", "POST", { name }),
+  newLogin: (id: string) => admin<Login>(`/students/${id}/login`, "POST"),
   student: (id: string) => admin<StudentDetail>(`/students/${id}`),
   deleteStudent: (id: string) => admin(`/students/${id}`, "DELETE"),
   assign: (studentId: string, assignmentId: string) => admin(`/students/${studentId}/assignments`, "POST", { assignment_id: assignmentId }),
   library: () => req<Piece[]>("/api/library"),
-  createAssignment: (form: FormData) => req<Assignment>("/api/assignments", { method: "POST", body: form, headers: keyHeader() }),
+  createAssignment: (form: FormData) => req<Assignment>("/api/assignments", { method: "POST", body: form }),
   setRating: (token: string, form: FormData) => req<{ requeued: number }>(`/api/teacher/${encodeURIComponent(token)}/settings`, { method: "POST", body: form }),
-  pupil: (token: string) => req<PupilHome>(`/api/pupil/${encodeURIComponent(token)}`),
+  home: () => call<PupilHome>("/home"),
+  setSample: (token: string, file: File) => {
+    const body = new FormData();
+    body.append("audio", file);
+    return req<{ ok: boolean }>("/api" + task("teacher", token, "/sample"), { method: "POST", body });
+  },
+  deleteSample: (token: string) => call(task("teacher", token, "/sample"), "DELETE"),
+  sampleUrl: (role: Role, token: string) => "/api" + task(role, token, "/sample"),
+  comment: (token: string, id: string, text: string) => call(task("teacher", token, `/submissions/${id}/comment`), "POST", { text }),
+  star: (token: string, id: string, on: boolean) => call(task("student", token, `/submissions/${id}/star`), "POST", { on: String(on) }),
+  commentSeen: (token: string, id: string) => call(task("student", token, `/submissions/${id}/seen`), "POST"),
   assignment: (role: Role, token: string) => req<Assignment>(`/api/${role}/${encodeURIComponent(token)}`),
   score: async (role: Role, token: string) => {
     const r = await fetch(`/api/${role}/${encodeURIComponent(token)}/score`);

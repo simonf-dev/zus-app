@@ -62,6 +62,10 @@ async def main(url: str, wav: str, png: str, play_s: float) -> int:
             await cmd("Page.enable")
             await cmd("Runtime.enable")
             await cmd("Page.navigate", url=url)
+            await asyncio.sleep(1)
+            # výchozí žák, zadání z url musí být jeho
+            await js("fetch('/api/login', {method: 'POST', body: new URLSearchParams({username: 'zak', password: 'zus'})})")
+            await cmd("Page.navigate", url=url)
             for _ in range(100):
                 if await js("!!document.querySelector('button.big') && !!document.querySelector('.score svg')"):
                     break

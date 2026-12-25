@@ -1,30 +1,16 @@
 import { api, waitForResult } from "../api";
-import { formatDate, formatDuration, h, store } from "../dom";
+import { formatDate, formatDuration, h, perWeekText } from "../dom";
 import { countIn, extFor, Recorder, TuningFork } from "../recorder";
 import { plainScore, resultView } from "../result-view";
 import { levelName } from "./rating";
-import type { Assignment } from "../types";
+import type { Assignment, SubmissionSummary } from "../types";
 
-interface MySub {
-  id: string;
-  created_at: string;
-  duration_s?: number | null;
-  summary?: string | null;
-}
+const comment = (text: string) => h("blockquote", { class: "comment" }, h("b", {}, "Učitel: "), text);
 
 export async function studentPage(root: HTMLElement, token: string) {
-  let a: Assignment;
-  let xml: string;
-  try {
-    [a, xml] = await Promise.all([api.assignment("student", token), api.score("student", token)]);
-  } catch (e) {
-    root.replaceChildren(h("div", { class: "card error" }, (e as Error).message));
-    return;
-  }
+  const [a, xml] = await Promise.all([api.assignment("student", token), api.score("student", token)]);
   document.title = `${a.title} – cvičení`;
-  // s osobním odkazem zná nahrávky server, starší společný odkaz si je pamatuje v prohlížeči
-  const local = store<MySub[]>(`zus.student.${token}`, []);
-  let subs: MySub[] = a.student ? a.submissions || [] : local.get();
+  let subs = a.submissions || [];
 
   const scoreBox = h("div", { class: "score" });
   const status = h("div", { class: "rec-status", "aria-live": "polite" });
@@ -46,9 +32,10 @@ export async function studentPage(root: HTMLElement, token: string) {
   });
 
   root.replaceChildren(
-    a.student ? h("a", { href: `/moje/${encodeURIComponent(a.student.home_token)}`, "data-link": true, class: "back" }, `← ${a.student.name}, moje úkoly`) : "",
+    h("a", { href: "/", "data-link": true, class: "back" }, "← Moje úkoly"),
     h("h1", {}, a.title),
-    h("div", { class: "muted" }, `Tempo ${Math.round(a.tempo_bpm)} · přísnost: ${levelName(a.preset)}`),
+    h("div", { class: "muted" }, `Tempo ${Math.round(a.tempo_bpm)} · přísnost: ${levelName(a.preset)}${a.per_week ? ` · ${perWeekText(a.per_week)}` : ""}`),
+    fromTeacher(a, token),
     h(
       "div",
       { class: "card controls" },
@@ -80,21 +67,60 @@ export async function studentPage(root: HTMLElement, token: string) {
     const card = h("div", { class: "card" });
     resultBox.replaceChildren(card);
     cleanup = await resultView(card, xml, s.result, api.audioUrl("student", token, id));
+    subs = subs.map((x) => (x.id === id ? { ...x, status: s.status, summary: s.summary, duration_s: s.duration_s } : x));
+    renderHistory();
     card.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
+  /** Vybere nahrávku jako nejlepší (na úkol je jen jedna), nebo výběr zruší. */
+  function starButton(m: SubmissionSummary, after: () => void) {
+    const b = h("button", { type: "button", class: `small ${m.starred ? "starred" : ""}`, "aria-pressed": m.starred ? "true" : "false" }, m.starred ? "★ Nejlepší" : "☆ Vybrat jako nejlepší");
+    b.addEventListener("click", async () => {
+      b.disabled = true;
+      try {
+        await api.star(token, m.id, !m.starred);
+        const on = m.starred ? 0 : 1;
+        subs = subs.map((x) => ({ ...x, starred: x.id === m.id ? on : 0 }));
+        after();
+      } catch (e) {
+        b.disabled = false;
+        alert((e as Error).message);
+      }
+    });
+    return b;
+  }
+
   function renderHistory() {
-    const list = subs;
     history.replaceChildren(
-      list.length
+      subs.length
         ? h(
             "div",
             { class: "card" },
-            h("h3", {}, "Moje nahrávky"),
-            h("ul", { class: "plain" }, ...list.map((m) => h("li", {}, h("a", { href: "#", onclick: (e: Event) => (e.preventDefault(), void showResult(m.id)) }, formatDate(m.created_at)), h("span", { class: "small muted" }, [formatDuration(m.duration_s), m.summary].filter(Boolean).map((x) => ` · ${x}`).join(""))))),
+            h("h2", {}, "Moje nahrávky"),
+            h("p", { class: "muted small" }, "Hvězdičkou označ tu nejlepší. Učitel uvidí, že si ji má poslechnout."),
+            ...subs.map((m) =>
+              h(
+                "div",
+                { class: "item wrap" },
+                h(
+                  "div",
+                  {},
+                  h("a", { href: "#", onclick: (e: Event) => (e.preventDefault(), void showResult(m.id)) }, formatDate(m.created_at)),
+                  h("div", { class: "small muted" }, [formatDuration(m.duration_s), m.summary].filter(Boolean).join(" · ")),
+                ),
+                starButton(m, renderHistory),
+                m.comment ? comment(m.comment) : null,
+              ),
+            ),
           )
         : "",
     );
+    // komentáře jsou teď vidět, tak už nejsou nové
+    for (const m of subs) {
+      if (m.comment_seen !== 0) continue;
+      m.comment_seen = 1;
+      void api.commentSeen(token, m.id).catch(() => {});
+    }
   }
   renderHistory();
 
@@ -143,8 +169,7 @@ export async function studentPage(root: HTMLElement, token: string) {
       try {
         status.textContent = "Odesílám…";
         const { id } = await api.upload(token, blob, "nahravka" + extFor(rec.mime), (f) => (status.textContent = `Odesílám ${Math.round(f * 100)} %`));
-        subs = [{ id, created_at: new Date().toISOString() }, ...subs];
-        if (!a.student) local.set(subs.slice(0, 30));
+        subs = [{ id, created_at: new Date().toISOString(), status: "queued", error: null, summary: null, duration_s: null, comment: null, starred: 0 }, ...subs];
         renderHistory();
         status.textContent = "";
         await showResult(id);
@@ -158,4 +183,17 @@ export async function studentPage(root: HTMLElement, token: string) {
       }
     }
   });
+}
+
+/** Vzkaz a ukázka od učitele. */
+function fromTeacher(a: Assignment, token: string) {
+  if (!a.note && !a.has_sample) return "";
+  return h(
+    "div",
+    { class: "card" },
+    h("h2", {}, "Od učitele"),
+    a.note ? h("p", { class: "note" }, a.note) : null,
+    a.has_sample ? h("div", { class: "small muted" }, "Ukázka, jak to má znít") : null,
+    a.has_sample ? h("audio", { controls: true, preload: "metadata", src: api.sampleUrl("student", token), class: "player" }) : null,
+  );
 }

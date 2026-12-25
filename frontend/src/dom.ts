@@ -35,25 +35,24 @@ export function formatDuration(s: number | null | undefined): string {
   return `${m}:${String(r).padStart(2, "0")}`;
 }
 
-export function store<T>(key: string, fallback: T): { get(): T; set(v: T): void } {
-  return {
-    get() {
-      try {
-        const v = localStorage.getItem(key);
-        return v ? (JSON.parse(v) as T) : fallback;
-      } catch {
-        return fallback;
-      }
-    },
-    set(v: T) {
-      try {
-        localStorage.setItem(key, JSON.stringify(v));
-      } catch {
-        /* soukromý režim apod. */
-      }
-    },
-  };
+/** Přechod na jinou stránku appky bez načtení. */
+export function go(path: string) {
+  history.pushState(null, "", path);
+  dispatchEvent(new PopStateEvent("popstate"));
+  window.scrollTo(0, 0);
 }
+
+/** „hrát 5 dní v týdnu · tento týden 2 z 5“; počítají se dny s nahrávkou od pondělí. */
+export function practiceText(perWeek: number | null, practiced: string[]): string {
+  if (!perWeek) return "";
+  const monday = new Date();
+  monday.setHours(0, 0, 0, 0);
+  monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
+  const days = new Set(practiced.map((x) => new Date(x)).filter((d) => d >= monday).map((d) => d.toDateString())).size;
+  return `${perWeekText(perWeek)} · tento týden ${days} z ${perWeek}`;
+}
+
+export const perWeekText = (n: number) => (n === 7 ? "hrát každý den" : `hrát ${plural(n, "den", "dny", "dní")} v týdnu`);
 
 export async function copyText(text: string, btn: HTMLButtonElement) {
   try {
@@ -62,6 +61,6 @@ export async function copyText(text: string, btn: HTMLButtonElement) {
     btn.textContent = "Zkopírováno";
     setTimeout(() => (btn.textContent = old), 1500);
   } catch {
-    window.prompt("Zkopírujte odkaz:", text);
+    window.prompt("Zkopírujte text:", text);
   }
 }

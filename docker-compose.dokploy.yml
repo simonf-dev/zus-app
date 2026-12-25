@@ -8,7 +8,6 @@ services:
     restart: unless-stopped
     environment:
       ZUS_WORKERS: ${ZUS_WORKERS:-1}            # souběžné analýzy (každá ~1 jádro + torch vlákna)
-      ZUS_ADMIN_KEY: ${ZUS_ADMIN_KEY:-}         # klíč správce; prázdné = vygeneruje se a vypíše do logu
     volumes:
       - zus-data:/data                          # SQLite a nahrávky
     expose:

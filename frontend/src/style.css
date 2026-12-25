@@ -45,8 +45,9 @@ main { max-width: 1000px; margin: 0 auto; padding: 40px 32px 72px; }
 
 /* pole a tlačítka */
 label { display: block; margin: 0 0 18px; font-size: 14px; font-weight: 500; }
-input, select { display: block; width: 100%; height: 44px; margin-top: 6px; padding: 0 12px; font: inherit; font-size: 16px; font-weight: 400; color: var(--ink); background: #fff; border: 1px solid var(--field); border-radius: 8px; }
+input, select, textarea { display: block; width: 100%; height: 44px; margin-top: 6px; padding: 0 12px; font: inherit; font-size: 16px; font-weight: 400; color: var(--ink); background: #fff; border: 1px solid var(--field); border-radius: 8px; }
 input[type="file"] { height: auto; padding: 9px 12px; }
+textarea { height: auto; padding: 10px 12px; line-height: 1.5; resize: vertical; }
 details { margin: 0 0 18px; }
 summary { cursor: pointer; font-weight: 600; font-size: 14px; margin-bottom: 12px; }
 .row label { flex: 1 1 160px; }
@@ -81,9 +82,6 @@ button.small { min-height: 40px; padding: 0 14px; font-size: 14px; }
 .measure-item.st-error b { color: var(--bad); }
 .measure-item.st-warn b { color: var(--mid); }
 .measure-item .play { margin-left: auto; color: var(--accent); }
-.link { display: flex; gap: 12px; align-items: center; margin: 6px 0; }
-.link a { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
-.link-row { margin: 16px 0; }
 ul.plain { list-style: none; padding: 0; margin: 0; }
 ul.plain li { padding: 12px 0; border-top: 1px solid var(--line-2); }
 ul.plain li:first-child { border-top: 0; }
@@ -125,7 +123,8 @@ table.subs td { padding: 12px 8px 12px 0; border-top: 1px solid var(--line-2); v
 .stats.three { grid-template-columns: repeat(3, 1fr); gap: 12px; }
 .stats.three .stat b { font-size: 28px; }
 .inline { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
-.inline input, .inline select { flex: 1 1 180px; width: auto; margin: 0; }
+.inline input, .inline select { flex: 1 1 180px; width: auto; min-width: 0; margin: 0; }
+.inline input[type="file"] { flex-basis: 100%; }
 .inline .error { flex-basis: 100%; }
 .inline .error:empty { display: none; }
 fieldset { border: 0; margin: 0 0 18px; padding: 0; }
@@ -142,3 +141,21 @@ legend { padding: 0; font-size: 14px; font-weight: 500; margin-bottom: 8px; }
 label[hidden] { display: none; }
 .tips { margin: 14px 0; padding: 14px 18px 14px 34px; background: var(--panel); border-radius: 8px; font-size: 15px; color: var(--ink-2); }
 .tips li + li { margin-top: 6px; }
+
+/* účty, komentáře, nejlepší nahrávka */
+input[hidden], .error[hidden] { display: none; }
+.notice { background: var(--mid-bg); color: var(--mid); border-radius: 8px; padding: 12px 16px; margin: 20px 0 0; font-size: 15px; }
+.notice a { color: inherit; font-weight: 600; }
+.message { margin: 0 0 16px; padding: 14px 16px; background: var(--panel); border-radius: 8px; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+.row.start { justify-content: flex-start; margin-top: 14px; }
+.badges { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.badge.star { background: var(--accent); color: #fff; }
+.star-mark { color: var(--accent); }
+.starred, .starred:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
+.note { margin: 0 0 14px; white-space: pre-wrap; }
+.comment { flex-basis: 100%; margin: 0; padding: 12px 16px; background: var(--panel); border-radius: 8px; font-size: 15px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.item.wrap { flex-wrap: wrap; gap: 10px 16px; }
+.item.wrap > div:first-child { flex: 1 1 200px; }
+.task-link .head h2 { margin-bottom: 0; }
+@media (max-width: 640px) { .item > .badges { flex-direction: column; align-items: flex-end; } }
+.picked { margin: 8px 0 12px; }
