@@ -4,8 +4,8 @@ recording,measure,note_index,type
 06_stupnice_ctvrtton,6,1,intonace
 07_stupnice_vynechana,7,0,intonace
 07_stupnice_vynechana,3,1,vynechana
-08_detache_rytmus,3,4,rytmus
-08_detache_rytmus,6,2,rytmus
+08_detache_rytmus,3,3,rytmus
+08_detache_rytmus,6,1,rytmus
 09_detache_ctvrtton,2,2,intonace
 09_detache_ctvrtton,2,3,intonace
 09_detache_ctvrtton,7,0,intonace
@@ -19,13 +19,13 @@ recording,measure,note_index,type
 12_valcik_ctvrtton,2,0,intonace
 12_valcik_ctvrtton,9,0,intonace
 12_valcik_ctvrtton,10,1,intonace
-13_valcik_rytmus_vynechana,7,2,rytmus
+13_valcik_rytmus_vynechana,7,1,rytmus
 13_valcik_rytmus_vynechana,10,1,vynechana
 14_valcik_mix,1,1,intonace
-14_valcik_mix,11,1,rytmus
+14_valcik_mix,11,0,rytmus
 14_valcik_mix,5,1,navic
 15_stupnice_mix,4,1,intonace
-15_stupnice_mix,7,2,rytmus
+15_stupnice_mix,7,1,rytmus
 15_stupnice_mix,5,2,vynechana
 16_sum_mistnost,5,3,intonace
 17_levne_housle,3,3,intonace

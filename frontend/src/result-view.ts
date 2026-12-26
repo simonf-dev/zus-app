@@ -228,7 +228,7 @@ function compare(now: AnalysisResult, before: AnalysisResult) {
 }
 
 /** Rada na příští hraní místo popisu, co se stalo. */
-const ADVICE: Record<string, string> = { high: "dej ji níž", low: "dej ji výš", early: "počkej na ni", late: "nastup dřív", wrong: "pozor na správný tón", missing: "nevynech ji", extra: "nic mezi noty nepřidávej", graze: "pozor na cizí tón", slide: "přejdi čistě, bez sjezdu", gap: "naváž bez mezery" };
+const ADVICE: Record<string, string> = { high: "dej ji níž", low: "dej ji výš", long: "drž ji kratší dobu", short: "drž ji déle", early: "nech pomlku doznít", late: "zkrať pomlku", wrong: "pozor na správný tón", missing: "nevynech ji", extra: "nic mezi noty nepřidávej", graze: "pozor na cizí tón", slide: "přejdi čistě, bez sjezdu", gap: "naváž bez mezery" };
 const advice = (d: Detail) => `${d.text.replace(/\.$/, "")} → ${ADVICE[d.kind] ?? "pozor"}`;
 
 /** Noty na další hraní se značkami z vybrané nahrávky. */

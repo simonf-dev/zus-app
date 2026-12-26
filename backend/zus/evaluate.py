@@ -68,7 +68,9 @@ class NoteEval:
     onset_s: float | None = None
     onset_dev_s: float | None = None
     rhythm_dev_beats: float | None = None
-    rhythm_signed: float = 0.0  # > 0 přišla pozdě
+    rhythm_signed: float = 0.0  # > 0 nástup přišel pozdě
+    length: tuple[str, float, float] | None = None  # nota trvala jinak: (stav, o kolik dob, > 0 déle)
+    rest: tuple[str, float, float] | None = None  # totéž pro pomlku před notou
     onset_supported: bool = False
     wrong_note: bool = False
     after_hold: bool = False
@@ -376,7 +378,7 @@ def evaluate(score: Score, track: PitchTrack, al: Alignment, onset_env: np.ndarr
         mag = min(abs(dev_abs), abs(dev_ioi))
         ev.onset_dev_s = dev_abs
         ev.rhythm_dev_beats = mag / (beat_s * b_l)
-        ev.rhythm_signed = dev_abs if abs(dev_abs) <= abs(dev_ioi) else dev_ioi
+        ev.rhythm_signed = dev_ioi
         # po vynechané nebo špatné notě je nástup posunutý strukturálně, ne rytmicky
         if not ev.onset_supported or prev != i - 1 or evs[prev].wrong_note or ev.wrong_note:
             ev.rhythm_status = "uncertain"
@@ -414,6 +416,8 @@ def evaluate(score: Score, track: PitchTrack, al: Alignment, onset_env: np.ndarr
         if after + 1 < n and evs[after + 1].rhythm_status in ("warn", "error"):
             evs[after + 1].rhythm_status = "uncertain"
 
+    _blame_length(notes, evs)
+
     # --- 7. celkový stav noty -----------------------------------------------
     skip = th.get("skip") or []
     heard = [ev.pitch_status for ev in evs]  # než se vypnuté kontroly schovají
@@ -425,7 +429,7 @@ def evaluate(score: Score, track: PitchTrack, al: Alignment, onset_env: np.ndarr
         if "notes" in skip and ev.wrong_note:
             ev.wrong_note, ev.pitch_status = False, "uncertain"  # u jiného tónu nejde soudit ani intonaci
         if "rhythm" in skip:
-            ev.rhythm_status = "na"
+            ev.rhythm_status, ev.length, ev.rest = "na", None, None
     if "notes" in skip:
         extra_out = []
     for ev in evs:
@@ -475,6 +479,30 @@ def evaluate(score: Score, track: PitchTrack, al: Alignment, onset_env: np.ndarr
         out["summary"]["measures_warn"] = 0
         out["clean"] = []
     return out
+
+
+def _blame_length(notes, evs) -> None:
+    """Přesune rytmickou chybu z nástupu na místo, kde vznikla.
+
+    Když nota přijde pozdě, pokazila se ta před ní: trvala moc dlouho. Chyba tedy patří jí
+    (nebo pomlce mezi nimi) a další nota, která sama trvá správně, zůstává v pořádku."""
+    onset = [(ev.rhythm_status, ev.rhythm_dev_beats, ev.rhythm_signed, ev.after_hold) for ev in evs]
+    for ev in evs:
+        ev.rhythm_status, ev.rhythm_dev_beats, ev.after_hold = "na", None, False
+    for i in range(1, len(evs)):
+        status, beats, signed, held = onset[i]
+        p = i - 1
+        flagged = status in ("warn", "error")
+        if flagged and notes[i].start_s - (notes[p].start_s + notes[p].dur_s) > 0.02:
+            evs[i].rest = (status, beats, signed)
+            status, flagged = "ok", False  # nota před pomlkou za to nemůže
+        if evs[p].present:
+            evs[p].rhythm_status, evs[p].rhythm_dev_beats, evs[p].after_hold = status, beats, held and flagged
+            if flagged:
+                evs[p].length = (status, beats, signed)
+    for ev in evs:
+        if ev.rest and STATUS_RANK[ev.rest[0]] > STATUS_RANK.get(ev.rhythm_status, 0):
+            ev.rhythm_status, ev.rhythm_dev_beats = ev.rest[:2]
 
 
 def _split_wrong(evs, notes, track: PitchTrack, i: int) -> None:
@@ -721,7 +749,7 @@ def _build_output(score, track, evs, extras, th, a_g, b_g, applied, tuning, off)
                     # jedno zaváhání není jiné tempo: musí být odchýlená většina tónů a žádná rytmická chyba
                     steps = [((y1 - y0) / (x1 - x0) / b_g - 1.0) * (-1 if rel > 0 else 1) for (x0, y0), (x1, y1) in zip(pts[:-1], pts[1:]) if x1 > x0]
                     steady = np.mean([q > 0.5 * th["tempo_warn"] for q in steps]) >= 0.65
-                    slipped = any(ev.rhythm_status in ("warn", "error") for sn, ev in [*by_m.get(mi, []), *by_m.get(mi + 1, [])[:1]])
+                    slipped = any(ev.rhythm_status in ("warn", "error") for sn, ev in [*by_m.get(mi - 1, [])[-1:], *by_m.get(mi, [])])
                     if abs(rel) > th["tempo_warn"] and steady and not slipped and not structural and "tempo" not in (th.get("skip") or []):
                         m["tempo_flag"] = "faster" if rel > 0 else "slower"
 

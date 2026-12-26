@@ -34,8 +34,10 @@ const MEASURE_FILL = {
 export const MARKS = {
   high: "moc vysoko",
   low: "moc nízko",
-  early: "moc brzy",
-  late: "moc pozdě",
+  long: "moc dlouhá",
+  short: "moc krátká",
+  early: "krátká pomlka před ní",
+  late: "dlouhá pomlka před ní",
   wrong: "jiný tón (který zazněl)",
   missing: "vynechaná nota",
   extra: "tón navíc",
@@ -47,6 +49,8 @@ export const MARKS = {
 const GLYPHS = {
   high: "M10 15V5.5M5.800 9.500 10 5.300l4.200 4.200",
   low: "M10 5v9.500M5.800 10.500 10 14.700l4.200-4.200",
+  long: "M4.500 10h11M7.300 7 4.300 10l3 3M12.700 7l3 3-3 3",
+  short: "M3.500 10h4.700M6 7.200 8.700 10 6 12.800M16.500 10h-4.700M14 7.200 11.300 10l2.700 2.800",
   early: "M9.700 5.800 5.500 10l4.200 4.200M14.700 5.800 10.500 10l4.200 4.200",
   late: "M10.300 5.800 14.500 10l-4.200 4.200M5.300 5.800 9.500 10l-4.200 4.200",
   missing: "M6.500 10h7",
@@ -67,7 +71,7 @@ export function markSvg(kind, severity, size = 20, played = "") {
     return `<svg aria-hidden="true" width="${(size * w) / 20}" height="${size}" viewBox="0 0 ${w} 20"><rect x="0.500" y="1" width="${w - 1}" height="18" rx="5" fill="${color}"/><text x="${w / 2}" y="14.500" text-anchor="middle" font-family="Inter,system-ui,sans-serif" font-size="13" font-weight="700" fill="#fff">${name}</text></svg>`;
   }
   const hollow = info || kind === "missing";
-  const shape = kind === "early" || kind === "late" ? `<rect x="1" y="1" width="18" height="18" rx="4"` : `<circle cx="10" cy="10" r="9"`;
+  const shape = ["long", "short", "early", "late"].includes(kind) || (kind === "gap" && !info) ? `<rect x="1" y="1" width="18" height="18" rx="4"` : `<circle cx="10" cy="10" r="9"`;
   return `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 20 20">${shape} fill="${hollow ? "#fff" : color}" stroke="${color}" stroke-width="1.600"${kind === "missing" ? ' stroke-dasharray="3.500 2.500"' : ""}/><path d="${GLYPHS[kind]}" fill="none" stroke="${hollow ? color : "#fff"}" stroke-width="2.200" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
 

@@ -95,7 +95,6 @@ def explain(score, track: PitchTrack, evs, extras, out: dict, applied: float, be
         k = min(near, key=lambda x: abs(x - i))
         return evs[k].onset_s, evs[k].onset_s + 0.5
 
-    prev = None
     for i, ev in enumerate(evs):
         if ev.status == "unplayed":
             continue
@@ -112,29 +111,17 @@ def explain(score, track: PitchTrack, evs, extras, out: dict, applied: float, be
                 c = ev.cents
                 near = f", skoro {played_name(notes[i].midi + (1 if c > 0 else -1))}" if abs(c) >= 70 else ""
                 add(details, i, "high" if c > 0 else "low", f"{names[i]} je {'vysoko' if c > 0 else 'nízko'}, asi o {abs(c):.0f} centů{near}.", ev.pitch_status, s, e)
-        if ev.rhythm_status in ("warn", "error") and prev is not None and ev.rhythm_signed:
-            b = abs(ev.rhythm_dev_beats)
-            gap = _gap_s(track, evs, prev, i)
-            rest = notes[i].start_s - (notes[prev].start_s + notes[prev].dur_s) > 0.02
-            late = ev.rhythm_signed > 0
-            if late and rest:
-                why = "pomlka před ní byla moc dlouhá"
-            elif late and gap >= GAP_S:
-                why = f"mezi {names[prev]} a {names[i]} je mezera {_sec(gap)}"
-            elif late:
-                why = f"{names[prev]} před ní drželo moc dlouho"
-            elif rest:
-                why = "pomlka před ní byla moc krátká"
+        if ev.rest and i > 0:
+            status, b, signed = ev.rest
+            add(details, i, "late" if signed > 0 else "early", f"pomlka před {names[i]} byla o {beats_text(b)} {'delší' if signed > 0 else 'kratší'}, než má být.", status, evs[i - 1].onset_s, s + 0.3)
+        if ev.length and i + 1 < len(evs):
+            status, b, signed = ev.length
+            gap = _gap_s(track, evs, i, i + 1)
+            nxt = evs[i + 1].onset_s
+            if signed > 0 and gap >= GAP_S:
+                add(details, i, "gap", f"za {names[i]} je mezera {_sec(gap)}, další nota kvůli ní přišla pozdě.", status, s, nxt + 0.3)
             else:
-                why = f"{names[prev]} před ní bylo moc krátké"
-            held = notes[prev].dur_s >= 1.49 * score.beat_q * 60.0 / score.tempo_qpm
-            if held and not rest and not (late and gap >= GAP_S):
-                add(details, i, "late" if late else "early", f"držené {names[prev]} před {names[i]} bylo o {beats_text(b)} {'delší' if late else 'kratší'}.", ev.rhythm_status, evs[prev].onset_s, e)
-                prev = i
-                continue
-            add(details, i, "late" if late else "early", f"{names[i]} přišlo o {beats_text(b)} {'pozdě' if late else 'dřív'}: {why}.", ev.rhythm_status, evs[prev].onset_s, e)
-        if ev.present:
-            prev = i
+                add(details, i, "long" if signed > 0 else "short", f"{names[i]} je o {beats_text(b)} {'delší' if signed > 0 else 'kratší'}, než má být.", status, s, nxt + 0.3)
 
     for x in extras:
         a = x["after"]
@@ -237,8 +224,8 @@ def _between_notes(notes, names, track: PitchTrack, evs, extras, applied: float,
             gap = _gap_s(track, evs, p, i)
             if slide:
                 add(i, "slide", f"přechod {names[p]} → {names[i]} je slyšet jako sjezd ({_sec((slide[1] - slide[0]) * HOP_S)}).", "info", slide[0] * HOP_S, slide[1] * HOP_S)
-            elif not rest and gap >= max(GAP_S, GAP_BEATS * beat_s) and evs[i].rhythm_status not in ("warn", "error"):
-                add(i, "gap", f"mezi {names[p]} a {names[i]} je mezera {_sec(gap)}, tóny na sebe nenavazují.", "info", s * HOP_S - gap, s * HOP_S)
+            elif not rest and gap >= max(GAP_S, GAP_BEATS * beat_s) and not evs[p].length:
+                add(p, "gap", f"mezi {names[p]} a {names[i]} je mezera {_sec(gap)}, tóny na sebe nenavazují.", "info", s * HOP_S - gap, s * HOP_S)
         # krátce jiný tón uvnitř noty
         seg = midi[s:e]
         d = np.abs(seg - cur)

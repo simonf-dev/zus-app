@@ -13,6 +13,8 @@ Co se počítá jako nahlášená chyba: nota se stavem error / missing a nota n
 (červená). Oranžová (pozor) a šedá (nejisté) se do přesnosti nepočítají –
 oranžová se ukáže zvlášť jako „záchyt včetně pozor“.
 
+Rytmus se anotuje u noty, která trvala jinak (ne u té, která kvůli ní přišla pozdě).
+
 Shoda: nahlášená chyba na stejném taktu a notě jako anotace (u vynechaných a
 navíc zahraných not tolerance ±1 nota v taktu). Typ chyby se pro hlavní metriku
 neřeší (červená na správném místě je pro učitele správná informace), shoda typu

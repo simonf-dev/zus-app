@@ -158,6 +158,9 @@ def _migrate() -> None:
     if db.version() < 6:
         db.requeue_all()  # výsledek nese, co se kontrolovalo; změří se průběh tónu pro rychlé přepínání
         db.set_version(6)
+    if db.version() < 7:
+        db.requeue_all()  # rytmická chyba patří notě, která trvala jinak, ne té po ní
+        db.set_version(7)
 
 
 # ---------------------------------------------------------------------------

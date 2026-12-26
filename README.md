@@ -97,8 +97,8 @@ a jak přísně (intonace, rytmus a tempo mají každý vlastní úroveň), a v�
 může filtrovat pro sebe (`/view?checks=…`), uložený výsledek se tím nemění. Průběh tónu je uložený vedle zvuku
 (`*.track.npz`), takže nové hodnocení trvá zlomek sekundy.
 
-Popis chyb (`zus/explain.py`) říká u každé noty, co se stalo: jiný tón a jaký, výš/níž, brzy/pozdě a proč
-(mezera, předchozí nota moc dlouhá/krátká), vynechaná, navíc. „Čistota hry“ (krátký cizí tón, sjezd, mezera)
+Popis chyb (`zus/explain.py`) říká u každé noty, co se stalo: jiný tón a jaký, výš/níž, moc dlouhá nebo krátká
+(chyba je u noty, která trvala jinak, ne u té po ní), mezera, vynechaná, navíc. „Čistota hry“ (krátký cizí tón, sjezd, mezera)
 se ukazuje zvlášť a do chyb se nepočítá. Odznaky žáka počítá `zus/badges.py`, získaný stupeň už nezmizí.
 
 Hesla jsou uložená jako scrypt, přihlášení drží cookie. Po 10 špatných pokusech z jedné adresy se

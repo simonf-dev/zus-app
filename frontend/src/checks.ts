@@ -4,7 +4,7 @@ import { h } from "./dom";
 export const CHECKS: [key: string, name: string, what: string][] = [
   ["notes", "Správné noty", "Jestli zazněl ten tón, který tam má být, a nic nechybí ani nepřebývá."],
   ["pitch", "Intonace", "Jestli je správný tón čistý, nebo moc vysoko či nízko."],
-  ["rhythm", "Rytmus", "Jestli noty nastupují včas a trvají správně dlouho."],
+  ["rhythm", "Rytmus", "Jestli každá nota trvá správně dlouho a mezi tóny není mezera."],
   ["tempo", "Tempo", "Jestli je celkové tempo podle zadání a některý takt neujíždí."],
   ["clean", "Čistota", "Zavadění o jiný tón, sjezdy a mezery mezi tóny. Do chyb se nepočítá."],
 ];

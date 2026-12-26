@@ -507,7 +507,7 @@ def test_mistakes_are_named(tmp_path):
         ev[k][1] -= 0.3
 
     errs, clean = run(gap)
-    assert errs == [] and [d[0] for d in clean] == ["gap"] and clean[0][2] == sc.notes[k + 1].note_index, (errs, clean)
+    assert errs == [] and [d[0] for d in clean] == ["gap"] and clean[0][1:3] == where, (errs, clean)
 
 
 def test_badges():
@@ -560,7 +560,7 @@ def test_one_slip_is_one_mistake(tmp_path, preset):
 
     at = lambda k: (sc.notes[k].measure_idx, sc.notes[k].note_index)  # noqa: E731
     for k in (5, 9):
-        assert [where(d) for d in run(held_too_long(k))] == [("late", *at(k + 1))], k
+        assert [where(d) for d in run(held_too_long(k))] == [("long", *at(k))], k
     for k in (11, 13):
         assert [where(d) for d in run(wrong(k))] == [("wrong", *at(k))], k
     assert [where(d) for d in run(lambda ev: ev.pop(7))] == [("missing", *at(7))]
@@ -586,10 +586,10 @@ def test_checks_are_separate(tmp_path):
         return [d["kind"] for m in r["measures"] for d in m["details"]]
 
     full = ("notes", "pitch", "rhythm", "tempo", "clean")
-    assert kinds(*full, cached=False) == ["low", "late", "wrong", "missing"] == kinds(*full) == kinds(*full)
+    assert kinds(*full, cached=False) == ["low", "long", "wrong", "missing"] == kinds(*full) == kinds(*full)
     assert kinds("notes") == ["wrong", "missing"]
     assert kinds("pitch") == ["low"]
-    assert kinds("rhythm") == ["late"]
+    assert kinds("rhythm") == ["long"]
     assert kinds("notes", "pitch") == ["low", "wrong", "missing"]
     assert kinds("clean") == []
     with open(cache, "wb") as f:  # poškozený soubor nevadí
