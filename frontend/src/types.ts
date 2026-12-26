@@ -64,6 +64,8 @@ export interface AnalysisResult {
   audio_only?: boolean;
   notes: NoteResult[];
   measures: MeasureResult[];
+  /** co se kontrolovalo */
+  checks?: string[];
   clean?: Detail[];
   tempo: { expected_bpm: number; played_bpm: number | null; ratio: number | null; text: string | null };
   tuning: { offset_cents: number; applied_cents: number };
@@ -80,7 +82,7 @@ export interface Assignment {
   tempo_bpm: number;
   beats_per_measure: number;
   preset: string;
-  thresholds: { cents_ok: number; cents_err: number; skip?: string[]; custom?: boolean };
+  thresholds: { cents_ok: number; cents_err: number; skip?: string[]; custom?: boolean; levels?: Record<string, string> };
   n_notes: number;
   created_at: string;
   goal: number | null;
@@ -94,6 +96,8 @@ export interface Assignment {
 }
 
 export interface PupilTask extends Assignment {
+  /** co chce žák vidět; výchozí je volba učitele */
+  checks: string[];
   badges: Badges;
   submissions: SubmissionSummary[];
 }
@@ -186,7 +190,7 @@ interface AssignedTask extends Goal {
 
 export interface StudentDetail {
   student: Pick<Student, "id" | "name" | "username" | "created_at">;
-  assignments: (AssignedTask & { teacher_token: string; pages: number; preset: string; note: string | null })[];
+  assignments: (AssignedTask & { teacher_token: string; pages: number; preset: string; thresholds: Assignment["thresholds"]; note: string | null })[];
   lessons: Lesson[];
   badges: Badges;
   pieces: Pieces;

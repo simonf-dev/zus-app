@@ -92,6 +92,11 @@ a po dohrání vidí, co je opravené, co zůstává a co je nové. Hraje se př
 vejdou celé (dvěma prsty nebo na touchpadu jde přiblížit); metronom naváže na odpočet a klepe i při nahrávání.
 Mezerník nahrává a ukončuje, šipky ← → chodí po chybách.
 
+Kontroluje se pět věcí: správné noty, intonace, rytmus, tempo a čistota. Učitel u úkolu zvolí, co se kontroluje
+a jak přísně (intonace, rytmus a tempo mají každý vlastní úroveň), a výsledky vidí vždycky podle toho. Žák si pohled
+může filtrovat pro sebe (`/view?checks=…`), uložený výsledek se tím nemění. Průběh tónu je uložený vedle zvuku
+(`*.track.npz`), takže nové hodnocení trvá zlomek sekundy.
+
 Popis chyb (`zus/explain.py`) říká u každé noty, co se stalo: jiný tón a jaký, výš/níž, brzy/pozdě a proč
 (mezera, předchozí nota moc dlouhá/krátká), vynechaná, navíc. „Čistota hry“ (krátký cizí tón, sjezd, mezera)
 se ukazuje zvlášť a do chyb se nepočítá. Odznaky žáka počítá `zus/badges.py`, získaný stupeň už nezmizí.

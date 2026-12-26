@@ -1,41 +1,58 @@
+import { CHECKS, checksText } from "../checks";
 import { h } from "../dom";
 import type { Assignment } from "../types";
 
-export const LEVELS: Record<string, { name: string; note: string }> = {
-  beginner: { name: "Začátečník", note: "Přehlíží drobnosti. Intonace v pořádku do ±30 centů, tempo do ±10 %." },
-  advanced: { name: "Pokročilý", note: "Intonace v pořádku do ±20 centů, tempo do ±10 %." },
-  strict: { name: "Přísná", note: "Na soutěž nebo zkoušku. Intonace v pořádku do ±15 centů, tempo do ±5 %, hlásí každou drobnost." },
-};
-const CHECKS: [string, string][] = [
-  ["pitch", "Intonace"],
-  ["rhythm", "Rytmus"],
-  ["tempo", "Tempo"],
-  ["clean", "Čistota (cizí tóny, mezery)"],
+const LEVELS: [key: string, name: string][] = [
+  ["beginner", "Začátečník"],
+  ["advanced", "Pokročilý"],
+  ["strict", "Přísná"],
 ];
+/** Kontroly, u kterých jde zvolit přísnost, a co která úroveň znamená (viz PRESETS v backendu). */
+const MEANING: Record<string, string[]> = {
+  pitch: ["do 30 centů", "do 20 centů", "do 15 centů"],
+  rhythm: ["do ¼ doby", "do 0,18 doby", "do 0,12 doby"],
+  tempo: ["do 10 %", "do 10 %, hlídá takty", "do 5 %"],
+};
 
-export const levelName = (preset: string) => LEVELS[preset]?.name.toLowerCase() ?? preset;
+type Rated = Pick<Assignment, "preset" | "thresholds">;
+const levelOf = (a: Rated, k: string) => a.thresholds.levels?.[k] ?? a.preset;
+const levelName = (key: string) => (LEVELS.find(([k]) => k === key)?.[1] ?? key).toLowerCase();
+const active = (a: Rated) => CHECKS.map(([k]) => k).filter((k) => !(a.thresholds.skip || []).includes(k));
 
-/** Popis nastavení jednou větou, pro hlavičku úkolu. */
-export function ratingText(a: Assignment): string {
-  const skip = a.thresholds.skip || [];
-  const parts = CHECKS.filter(([k]) => !skip.includes(k)).map(([, l]) => l.toLowerCase().replace(/ \(.*/, ""));
-  return `Přísnost: ${levelName(a.preset)} · hodnotí se ${parts.join(", ")}`;
+/** Přísnost krátce: jedna úroveň, nebo výčet, když se liší. */
+export function levelText(a: Rated): string {
+  const rated = active(a).filter((k) => MEANING[k]);
+  const levels = new Set(rated.map((k) => levelOf(a, k)));
+  if (!rated.length) return checksText(active(a));
+  if (levels.size === 1) return levelName([...levels][0]);
+  return rated.map((k) => `${checksText([k])} ${levelName(levelOf(a, k))}`).join(", ");
 }
 
-/** Pole formuláře pro přísnost: úroveň, co hodnotit, vlastní meze. */
+/** Popis nastavení jednou větou, pro hlavičku úkolu. */
+export const ratingText = (a: Rated) => `Kontroluje se: ${checksText(active(a))} · přísnost: ${levelText(a)}`;
+
+/** Co kontrolovat a jak přísně, každá věc zvlášť. */
 export function ratingFields(a?: Assignment): HTMLElement[] {
-  const th = a?.thresholds;
-  const current = a?.preset ?? "beginner";
-  const note = h("div", { class: "small muted level-note" }, LEVELS[current]?.note ?? "");
-  const radios = Object.entries(LEVELS).map(([k, l]) => {
-    const input = h("input", { type: "radio", name: "preset", value: k, checked: k === current });
-    input.addEventListener("change", () => (note.textContent = l.note));
-    return h("label", {}, input, l.name);
+  const skip = a?.thresholds.skip || [];
+  const selects = CHECKS.map(([k, , what]) => {
+    const now = skip.includes(k) ? "off" : MEANING[k] ? (a ? levelOf(a, k) : "beginner") : "on";
+    const options = MEANING[k] ? LEVELS.map(([key, name], i) => [key, `${name} (${MEANING[k][i]})`]) : [["on", "Kontrolovat"]];
+    return h("select", { "data-check": k, title: what }, ...[...options, ["off", "Nekontrolovat"]].map(([v, l]) => h("option", { value: v, selected: v === now }, l)));
   });
+  const all = LEVELS.map(([key, name]) =>
+    h("button", { type: "button", class: "small", onclick: () => selects.forEach((s) => s.value !== "off" && MEANING[s.dataset.check!] && (s.value = key)) }, name),
+  );
+  const th = a?.thresholds;
   const num = (name: string, value: number | undefined, min: number, max: number) => h("input", { type: "number", name, min, max, step: 1, placeholder: "podle úrovně", value: th?.custom && value != null ? value : "" });
   return [
-    h("fieldset", {}, h("legend", {}, "Přísnost"), h("div", { class: "checks" }, ...radios), note),
-    h("fieldset", {}, h("legend", {}, "Co hodnotit"), h("div", { class: "checks" }, ...CHECKS.map(([k, l]) => h("label", {}, h("input", { type: "checkbox", "data-check": k, checked: !(th?.skip || []).includes(k) }), l)))),
+    h(
+      "fieldset",
+      {},
+      h("legend", {}, "Co kontrolovat a jak přísně"),
+      h("div", { class: "row center start all-levels" }, h("span", { class: "small muted" }, "Všechno najednou:"), ...all),
+      ...CHECKS.map(([, name, what], i) => h("label", { class: "check-row" }, h("span", {}, name, h("span", { class: "small muted" }, what)), selects[i])),
+      h("div", { class: "small muted level-note" }, "Žák si to může pro sebe přepnout. Vy uvidíte výsledky vždycky podle tohohle nastavení."),
+    ),
     h(
       "details",
       {},
@@ -57,6 +74,16 @@ export function planFields(a?: Assignment): HTMLElement[] {
 export function ratingData(form: HTMLFormElement): FormData {
   const fd = new FormData(form);
   for (const k of ["tempo_bpm", "cents_ok", "cents_err", "goal"]) if (!fd.get(k)) fd.delete(k);
-  form.querySelectorAll<HTMLInputElement>("[data-check]").forEach((c) => c.checked || fd.append("skip", c.dataset.check!));
+  const levels: string[] = [];
+  form.querySelectorAll<HTMLSelectElement>("select[data-check]").forEach((s) => {
+    const k = s.dataset.check!;
+    if (s.value === "off") fd.append("skip", k);
+    else if (MEANING[k]) {
+      fd.set(`level_${k}`, s.value);
+      levels.push(s.value);
+    }
+  });
+  // celková úroveň (kolik drobností už dělá oranžový takt) je ta nejmírnější ze zvolených
+  fd.set("preset", LEVELS.map(([k]) => k).find((k) => levels.includes(k)) ?? "beginner");
   return fd;
 }

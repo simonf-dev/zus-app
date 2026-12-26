@@ -26,7 +26,10 @@ PRESETS: dict[str, dict] = {
     "advanced": {"cents_ok": 20, "cents_err": 35, "rhythm_ok_beat": 0.18, "rhythm_err_beat": 0.33, "tempo_warn": 0.20, "tempo_ok": 0.10, "warn_min": 2, "after_hold": None},
     "strict": {"cents_ok": 15, "cents_err": 30, "rhythm_ok_beat": 0.12, "rhythm_err_beat": 0.25, "tempo_warn": 0.15, "tempo_ok": 0.05, "warn_min": 1, "after_hold": None},
 }
-CHECKS = ("pitch", "rhythm", "tempo", "clean")  # co se dá v nastavení úkolu vypnout (thresholds["skip"])
+# co se kontroluje a dá se vypnout (thresholds["skip"]):
+# správné noty, intonace, rytmus, tempo, čistota hry
+CHECKS = ("notes", "pitch", "rhythm", "tempo", "clean")
+OTHER_NOTE_CENTS = 75  # bez kontroly intonace: od téhle odchylky je to bližší sousední půltón, tedy jiná nota
 DEFAULT_THRESHOLDS = PRESETS["strict"]
 
 CONF_THR = 0.5  # okna s nižší jistotou se ignorují
@@ -178,6 +181,19 @@ def _tips(notes, evs, strings: dict[int, float], tuning: float, th: dict) -> lis
         if len(c) >= 4 and abs(m) >= 0.8 * th["cents_ok"] and same >= 0.7 * len(c):
             found.append((abs(m), f"Tón {_czech_name(p)} hraješ pravidelně o něco {'výš' if m > 0 else 'níž'}, asi o {abs(m):.0f} centů ({same}× z {len(c)}). Posuň prst kousek {'dolů' if m > 0 else 'nahoru'}."))
     return tips + [t for _, t in sorted(found, reverse=True)[:3]]
+
+
+# které prahy patří ke které kontrole; úroveň se dá zvolit u každé zvlášť
+LEVEL_KEYS = {
+    "pitch": ("cents_ok", "cents_err"),
+    "rhythm": ("rhythm_ok_beat", "rhythm_err_beat", "after_hold"),
+    "tempo": ("tempo_warn", "tempo_ok"),
+}
+
+
+def mixed_preset(preset: str, levels: dict[str, str]) -> dict:
+    """Prahy z úrovně, u vyjmenovaných kontrol z jejich vlastní úrovně."""
+    return {**PRESETS[preset], **{k: PRESETS[lv][k] for check, lv in levels.items() for k in LEVEL_KEYS[check]}}
 
 
 def evaluate(score: Score, track: PitchTrack, al: Alignment, onset_env: np.ndarray, thresholds: dict | None = None, audio_offset_s: float = 0.0, tuning_correction: bool = True, y: np.ndarray | None = None, sr: int = 16000) -> dict:
@@ -400,14 +416,21 @@ def evaluate(score: Score, track: PitchTrack, al: Alignment, onset_env: np.ndarr
 
     # --- 7. celkový stav noty -----------------------------------------------
     skip = th.get("skip") or []
+    heard = [ev.pitch_status for ev in evs]  # než se vypnuté kontroly schovají
     for ev in evs:
+        if "pitch" in skip and "notes" not in skip and ev.pitch_status == "error" and ev.cents is not None and abs(ev.cents) >= OTHER_NOTE_CENTS:
+            ev.wrong_note = True
         if "pitch" in skip and ev.pitch_status in ("warn", "error") and not ev.wrong_note:
             ev.pitch_status = "ok"  # intonace se nehodnotí, úplně jiný tón ale ano
+        if "notes" in skip and ev.wrong_note:
+            ev.wrong_note, ev.pitch_status = False, "uncertain"  # u jiného tónu nejde soudit ani intonaci
         if "rhythm" in skip:
             ev.rhythm_status = "na"
+    if "notes" in skip:
+        extra_out = []
     for ev in evs:
         if not ev.present:
-            ev.status = "missing"
+            ev.status = "uncertain" if "notes" in skip else "missing"
             continue
         comps = [c for c in (ev.pitch_status, ev.rhythm_status) if c in ("ok", "warn", "error")]
         if ev.wrong_note and ev.pitch_status == "error":
@@ -430,9 +453,8 @@ def evaluate(score: Score, track: PitchTrack, al: Alignment, onset_env: np.ndarr
         extra_out = [x for x in extra_out if present_any[0] - 1 <= x["after"] <= present_any[-1]]
 
     # --- 9. hraje vůbec tuhle skladbu? -------------------------------------------
-    played = [ev for ev in evs if ev.status != "unplayed"]
-    measured = [ev for ev in played if ev.pitch_status in ("ok", "warn", "error") or not ev.present]
-    good = [ev for ev in measured if ev.pitch_status in ("ok", "warn")]
+    measured = [p for ev, p in zip(evs, heard) if ev.status != "unplayed" and (p in ("ok", "warn", "error") or not ev.present)]
+    good = [p for p in measured if p in ("ok", "warn")]
     mismatch = len(measured) >= 4 and len(good) / len(measured) < MIN_MATCH_RATIO
     if mismatch:
         # nehodnotit: noty se nedají spolehlivě přiřadit, chyby by byly plané
@@ -443,6 +465,7 @@ def evaluate(score: Score, track: PitchTrack, al: Alignment, onset_env: np.ndarr
     out = _build_output(score, track, evs, extra_out, th, a_g, b_g, applied, tuning, audio_offset_s)
     out["match_ratio"] = round(len(good) / len(measured), 3) if measured else None
     out["mismatch"] = mismatch
+    out["checks"] = [c for c in CHECKS if c not in skip]
     out["summary"]["tips"] = [] if mismatch else _tips(notes, evs, strings, tuning, th)
     if not mismatch:
         explain(score, track, evs, extra_out, out, applied, beat_s * b_g, th, audio_offset_s)

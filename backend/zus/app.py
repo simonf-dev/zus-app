@@ -23,14 +23,14 @@ from concurrent.futures import ProcessPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from . import auth, badges
 from .db import DB, now
 from .pdf import is_pdf, page_count, page_path, render as render_pdf
-from .evaluate import CHECKS, PRESETS
+from .evaluate import CHECKS, LEVEL_KEYS, PRESETS, mixed_preset
 
 log = logging.getLogger("zus")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -155,6 +155,9 @@ def _migrate() -> None:
     if db.version() < 5:
         db.requeue_all()  # jedno zaváhání = jedna chyba, ticho místo noty = vynechaná
         db.set_version(5)
+    if db.version() < 6:
+        db.requeue_all()  # výsledek nese, co se kontrolovalo; změří se průběh tónu pro rychlé přepínání
+        db.set_version(6)
 
 
 # ---------------------------------------------------------------------------
@@ -169,9 +172,10 @@ def _run_analysis(musicxml: str, audio: str, tempo: float, thresholds: dict, bac
 
     if is_pdf(musicxml):
         return _recording_only(audio)
-    res = analyze(musicxml, audio, tempo_bpm=tempo, thresholds=thresholds, backend=backend, model=model)
+    res = analyze(musicxml, audio, tempo_bpm=tempo, thresholds=thresholds, backend=backend, model=model, track_cache=track_path(audio))
     try:
-        transcode_for_playback(audio, playback_path(audio))
+        if not os.path.exists(playback_path(audio)):  # při novém hodnocení už je
+            transcode_for_playback(audio, playback_path(audio))
     except Exception:  # noqa: BLE001 – přehrávání pak použije originál
         log.exception("převod pro přehrávání selhal")
     return res
@@ -209,6 +213,11 @@ def _warmup() -> bool:
 
 def playback_path(audio_path: str) -> str:
     return os.path.splitext(audio_path)[0] + ".play.m4a"
+
+
+def track_path(audio_path: str) -> str:
+    """Změřený průběh tónu vedle nahrávky."""
+    return os.path.splitext(audio_path)[0] + ".track.npz"
 
 
 class Worker:
@@ -264,10 +273,10 @@ def _current_thresholds(a: dict) -> dict:
     th = a["thresholds"]
     if "custom" not in th or a["preset"] not in PRESETS:
         return th
-    keep = {k: th[k] for k in ("skip", "custom") if k in th}
+    keep = {k: th[k] for k in ("skip", "custom", "levels") if k in th}
     if th["custom"]:
         keep.update(cents_ok=th["cents_ok"], cents_err=th["cents_err"])
-    return {**PRESETS[a["preset"]], **keep}
+    return {**mixed_preset(a["preset"], th.get("levels") or {}), **keep}
 
 
 def _user_error(e: Exception) -> str:
@@ -583,11 +592,12 @@ def _tempo(tempo_bpm: float | None) -> float | None:
     return tempo_bpm
 
 
-def _thresholds(preset: str, cents_ok: float | None = None, cents_err: float | None = None, skip: list[str] | None = None) -> dict:
-    """Prahy hodnocení z úrovně, vlastních mezí intonace a vypnutých částí hodnocení."""
-    if preset not in PRESETS:
+def _thresholds(preset: str, cents_ok: float | None = None, cents_err: float | None = None, skip: list[str] | None = None, levels: dict[str, str | None] | None = None) -> dict:
+    """Prahy hodnocení z úrovně (i zvlášť pro jednotlivé kontroly), vlastních mezí intonace a vypnutých kontrol."""
+    levels = {k: v for k, v in (levels or {}).items() if v and v != preset}
+    if not {preset, *levels.values()} <= set(PRESETS):
         raise HTTPException(400, "Neznámá úroveň hodnocení.")
-    th = {**PRESETS[preset], "skip": [c for c in CHECKS if c in (skip or [])], "custom": cents_ok is not None or cents_err is not None}
+    th = {**mixed_preset(preset, levels), "levels": levels, "skip": [c for c in CHECKS if c in (skip or [])], "custom": cents_ok is not None or cents_err is not None}
     if len(th["skip"]) == len(CHECKS):
         raise HTTPException(400, "Vyberte aspoň jednu věc, která se má hodnotit.")
     if cents_ok is not None:
@@ -597,6 +607,18 @@ def _thresholds(preset: str, cents_ok: float | None = None, cents_err: float | N
     if th["cents_err"] < th["cents_ok"]:
         raise HTTPException(400, "Práh chyby musí být větší než práh „v pořádku“.")
     return th
+
+
+def _levels(level_pitch: str | None = Form(None), level_rhythm: str | None = Form(None), level_tempo: str | None = Form(None)) -> dict:
+    """Přísnost jednotlivých kontrol, když se liší od celkové."""
+    return dict(zip(LEVEL_KEYS, (level_pitch, level_rhythm, level_tempo)))
+
+
+def _skip_from(checks: list[str]) -> list[str]:
+    """Vybrané kontroly -> vypnuté."""
+    if not set(checks) & set(CHECKS):
+        raise HTTPException(400, "Vyberte aspoň jednu věc, která se má kontrolovat.")
+    return [c for c in CHECKS if c not in checks]
 
 
 def _score_info(path: str, tempo_bpm: float | None) -> dict:
@@ -660,6 +682,7 @@ def student_assignment(a: dict = Depends(_student_task)):
     return {
         **_public(a),
         "student": {"id": p["student_id"], "name": p["student_name"]},
+        "checks": [c for c in CHECKS if c not in (json.loads(p["skip"]) if p["skip"] else a["thresholds"].get("skip") or [])],
         "played": db.played(p["student_id"]).get(a["id"], 0),
         "badges": _badges(p["student_id"]),
         "submissions": [{k: v for k, v in s.items() if k != "audio_path"} for s in db.submissions(a["id"]) if s["student_id"] == p["student_id"]],
@@ -710,17 +733,21 @@ async def assignment_settings(
     cents_ok: float | None = Form(None),
     cents_err: float | None = Form(None),
     skip: list[str] = Form([]),
+    levels: dict = Depends(_levels),
     goal: int = Form(0),
     note: str = Form(""),
     tempo_bpm: float | None = Form(None),
     a: dict = Depends(_teacher_task),
 ):
     """Změní nastavení úkolu; když se změnila přísnost nebo tempo, znovu vyhodnotí jeho nahrávky."""
-    th = _thresholds(preset, cents_ok, cents_err, skip)
+    th = _thresholds(preset, cents_ok, cents_err, skip, levels)
     tempo = _tempo(tempo_bpm) or a["tempo_bpm"]
     db.update_assignment(a["id"], preset=preset, thresholds=th, tempo_bpm=tempo, **_plan(goal, note))
     if is_pdf(a["musicxml_path"]):
         return {"requeued": 0}
+    if set(th["skip"]) != set(a["thresholds"].get("skip") or []):
+        for p in db.assigned("assignment_id", a["id"]):
+            db.set_student_skip(a["id"], p["student_id"], None)  # žák zase začíná podle učitele
     if tempo == a["tempo_bpm"] and preset == a["preset"] and th == _current_thresholds(a):
         return {"requeued": 0}
     subs = db.submissions(a["id"])
@@ -821,6 +848,27 @@ def submission(sid: str, a: dict = Depends(_assignment)):
     return _sub_public(_submission(a, sid))
 
 
+@app.get("/api/student/{token}/submissions/{sid}/view")
+async def filtered_submission(sid: str, checks: list[str] = Query([]), a: dict = Depends(_student_task)):
+    """Hotová nahrávka tak, jak ji chce vidět žák: jen s vybranými kontrolami. Uložený výsledek (pro učitele) se nemění."""
+    s = _submission(a, sid)
+    out = _sub_public(s)
+    if s["status"] != "done" or not s["result"] or s["result"].get("audio_only"):
+        return out
+    skip = _skip_from(checks)
+    if [c for c in CHECKS if c not in skip] != s["result"].get("checks"):
+        th = {**_current_thresholds(a), "skip": skip}
+        out["result"] = await asyncio.get_running_loop().run_in_executor(worker.pool, _run_analysis, a["musicxml_path"], s["audio_path"], a["tempo_bpm"], th, PITCH_BACKEND, CREPE_MODEL)
+    return out
+
+
+@app.post("/api/student/{token}/checks")
+def student_checks(checks: list[str] = Form([]), a: dict = Depends(_student_task)):
+    """Zapamatuje, co chce žák vidět; bez výběru zase podle učitele."""
+    db.set_student_skip(a["id"], a["student"]["student_id"], _skip_from(checks) if checks else None)
+    return {"ok": True}
+
+
 @app.post("/api/student/{token}/submissions/{sid}/seen")
 def comment_seen(sid: str, a: dict = Depends(_student_task), user: dict = Depends(_user)):
     """Žák si přečetl komentář (když se dívá učitel, zůstane nepřečtený)."""
@@ -874,7 +922,7 @@ def delete_submission(sid: str, a: dict = Depends(_teacher_task)):
 
 
 def _remove_audio(path: str) -> None:
-    for p in (path, playback_path(path)):
+    for p in (path, playback_path(path), track_path(path)):
         try:
             os.remove(p)
         except FileNotFoundError:
@@ -937,7 +985,7 @@ def admin_student(sid: str):
     return {
         "student": {**_student_public(s), "username": acc["username"] if acc else None},
         "assignments": [
-            {**{k: p[k] for k in ("title", "tempo_bpm", "preset", "goal", "note", "ended_at", "teacher_token", "n_submissions", "last_submission_at")}, "played": played.get(p["assignment_id"], 0), "pages": int(is_pdf(p["musicxml_path"]))} for p in mine
+            {**{k: p[k] for k in ("title", "tempo_bpm", "preset", "goal", "note", "ended_at", "teacher_token", "n_submissions", "last_submission_at")}, "played": played.get(p["assignment_id"], 0), "pages": int(is_pdf(p["musicxml_path"])), "thresholds": json.loads(p["thresholds"])} for p in mine
         ],
         "lessons": db.lessons(sid),
         "badges": _badges(sid),
@@ -955,13 +1003,14 @@ def create_assignment(
     cents_ok: float | None = Form(None),
     cents_err: float | None = Form(None),
     skip: list[str] = Form([]),
+    levels: dict = Depends(_levels),
     goal: int = Form(0),
     note: str = Form(""),
 ):
     """Zadá skladbu jednomu žákovi."""
     _student(sid)
     p = _piece(piece)
-    th = _thresholds(preset, cents_ok, cents_err, skip)
+    th = _thresholds(preset, cents_ok, cents_err, skip, levels)
     aid = _store_assignment(sid, p["title"], p["musicxml_path"], _tempo(tempo_bpm), preset, th, **_plan(goal, note), piece_id=None if piece in LIBRARY else piece)
     return {"teacher_token": db.assignment_by("id", aid)["teacher_token"]}
 

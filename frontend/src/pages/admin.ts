@@ -4,7 +4,7 @@ import type { Login, Me, Overview, Piece, StudentDetail } from "../types";
 import { lessonsCard } from "./lesson";
 import { pieceFields, piecesCard } from "./piece";
 import { badgesCard } from "./progress";
-import { levelName, planFields, ratingData, ratingFields } from "./rating";
+import { levelText, planFields, ratingData, ratingFields } from "./rating";
 import { recordingList, refreshWhilePending } from "./recordings";
 
 // --- přehled: žáci, jejich nahrávky, moje skladby -----------------------------
@@ -138,7 +138,7 @@ function credentials(s: StudentDetail["student"]) {
 }
 
 function assigned(a: StudentDetail["assignments"][number]) {
-  const meta = `${a.pages ? "PDF, bez hodnocení" : levelName(a.preset)} · ${a.tempo_bpm ? `${tempoText(a.tempo_bpm)} · ` : ""}${a.n_submissions ? `naposledy ${formatDate(a.last_submission_at!)}` : "zatím nenahráno"}`;
+  const meta = `${a.pages ? "PDF, bez hodnocení" : levelText(a)} · ${a.tempo_bpm ? `${tempoText(a.tempo_bpm)} · ` : ""}${a.n_submissions ? `naposledy ${formatDate(a.last_submission_at!)}` : "zatím nenahráno"}`;
   return h("div", { class: "item" }, h("div", {}, h("a", { href: `/ucitel/${encodeURIComponent(a.teacher_token)}`, "data-link": true }, a.title), h("div", { class: "small muted" }, meta), a.ended_at ? null : goalBar(a)));
 }
 

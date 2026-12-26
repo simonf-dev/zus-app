@@ -84,6 +84,10 @@ def _crepe(y, sr, hop10, model, active: np.ndarray):
     import torch
     import torchcrepe
 
+    # torchcrepe přičítá k výšce náhodný šum (až ±20 centů, do vah navíc jednou za běh procesu):
+    # tatáž nahrávka by pak po restartu mohla dopadnout jinak
+    torchcrepe.convert.dither = lambda cents: cents
+
     step = max(1, int(round(CREPE_HOP_S / HOP_S)))
     hop = hop10 * step
     n10 = 1 + len(y) // hop10

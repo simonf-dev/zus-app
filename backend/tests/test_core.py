@@ -187,6 +187,19 @@ def test_api_flow(tmp_path, monkeypatch):
         assert "audio_path" not in c.get(f"/api/student/{st}").json()["submissions"][0]
         assert c.get("/api/home").json()["assignments"][0]["played"] == 1
         assert c.post(f"/api/student/{st}/submissions/{sid}/star", data={"on": "true"}).status_code == 200
+        # žákův filtr: vidí jen vybrané kontroly, uložený výsledek pro učitele zůstává
+        full = ["notes", "pitch", "rhythm", "tempo", "clean"]
+        view = lambda *on: c.get(f"/api/student/{st}/submissions/{sid}/view", params={"checks": list(on)})  # noqa: E731
+        assert c.get(f"/api/student/{st}").json()["checks"] == full
+        assert view("x").status_code == 400
+        t0 = time.time()
+        assert view("notes", "pitch").json()["result"]["checks"] == ["notes", "pitch"] and time.time() - t0 < 10
+        assert view(*full).json()["result"]["checks"] == full
+        assert c.get(f"/api/student/{st}/submissions/{sid}").json()["result"]["checks"] == full
+        c.post(f"/api/student/{st}/checks", data={"checks": ["notes"]})
+        assert c.get(f"/api/student/{st}").json()["checks"] == ["notes"]
+        c.post(f"/api/student/{st}/checks")
+        assert c.get(f"/api/student/{st}").json()["checks"] == full
         assert c.post(f"/api/teacher/{tt}/submissions/{sid}/comment", data={"text": "x"}).status_code == 403
         # druhý žák se k nahrávce nedostane
         as_user(jan_login)
@@ -228,9 +241,14 @@ def test_api_flow(tmp_path, monkeypatch):
 
         # změna přísnosti přehodnotí nahrávky
         assert c.post(f"/api/teacher/{tt}/settings", data={"preset": "x"}).status_code == 400
-        assert c.post(f"/api/teacher/{tt}/settings", data={"preset": "strict", "skip": ["pitch", "rhythm", "tempo", "clean"]}).status_code == 400
+        assert c.post(f"/api/teacher/{tt}/settings", data={"preset": "strict", "skip": ["notes", "pitch", "rhythm", "tempo", "clean"]}).status_code == 400
         assert c.post(f"/api/teacher/{tt}/settings", data={"preset": "beginner", "skip": ["rhythm"]}).json() == {"requeued": 1}
         assert c.post(f"/api/teacher/{tt}/settings", data={"preset": "beginner", "skip": ["rhythm"], "note": "Jen vzkaz"}).json() == {"requeued": 0}
+        # intonace přísně, zbytek mírně
+        assert c.post(f"/api/teacher/{jan_tt}/settings", data={"preset": "beginner", "level_pitch": "strict", "level_rhythm": "beginner"}).json() == {"requeued": 0}
+        th = c.get(f"/api/teacher/{jan_tt}").json()["thresholds"]
+        assert (th["cents_ok"], th["rhythm_ok_beat"], th["levels"]) == (15, 0.25, {"pitch": "strict"})
+        assert c.post(f"/api/teacher/{jan_tt}/settings", data={"preset": "beginner", "level_pitch": "x"}).status_code == 400
         assert c.get(f"/api/teacher/{jan_tt}").json()["thresholds"]["skip"] == []  # Jana se to netýká
         for _ in range(120):
             s = c.get(f"/api/teacher/{tt}/submissions/{sid}").json()
@@ -546,3 +564,41 @@ def test_one_slip_is_one_mistake(tmp_path, preset):
     for k in (11, 13):
         assert [where(d) for d in run(wrong(k))] == [("wrong", *at(k))], k
     assert [where(d) for d in run(lambda ev: ev.pop(7))] == [("missing", *at(7))]
+
+
+def test_checks_are_separate(tmp_path):
+    """Každá kontrola hlásí jen svoje chyby a uložený průběh tónu dá stejný výsledek."""
+    xml = os.path.join(SCORES, "valcik_amoll.musicxml")
+    sc = load_score(xml, 80)
+    ev = [[0.3 + n.start_s, 0.3 + n.start_s + n.dur_s, n.midi, n.midi] for n in sc.notes]
+    ev[5][2] = ev[5][3] = ev[5][2] - 0.5  # falešně
+    ev[9][1] += 0.36  # další nota pozdě
+    ev[10][0] += 0.36
+    ev[13][2] = ev[13][3] = ev[13][2] + 2  # jiný tón
+    ev.pop(17)  # vynechaná
+    wav, cache = str(tmp_path / "a.wav"), str(tmp_path / "a.npz")
+    _play_events(wav, ev)
+
+    def kinds(*on, cached=True):
+        th = {**PRESETS["beginner"], "skip": [k for k in ("notes", "pitch", "rhythm", "tempo", "clean") if k not in on]}
+        r = analyze(xml, wav, tempo_bpm=80, thresholds=th, track_cache=cache if cached else None)
+        assert not r["mismatch"] and r["checks"] == list(on)
+        return [d["kind"] for m in r["measures"] for d in m["details"]]
+
+    full = ("notes", "pitch", "rhythm", "tempo", "clean")
+    assert kinds(*full, cached=False) == ["low", "late", "wrong", "missing"] == kinds(*full) == kinds(*full)
+    assert kinds("notes") == ["wrong", "missing"]
+    assert kinds("pitch") == ["low"]
+    assert kinds("rhythm") == ["late"]
+    assert kinds("notes", "pitch") == ["low", "wrong", "missing"]
+    assert kinds("clean") == []
+    with open(cache, "wb") as f:  # poškozený soubor nevadí
+        f.write(b"x")
+    assert kinds("notes") == ["wrong", "missing"]
+
+
+def test_levels_per_check():
+    from zus.evaluate import mixed_preset
+
+    th = mixed_preset("beginner", {"pitch": "strict"})
+    assert (th["cents_ok"], th["rhythm_ok_beat"], th["warn_min"]) == (PRESETS["strict"]["cents_ok"], PRESETS["beginner"]["rhythm_ok_beat"], PRESETS["beginner"]["warn_min"])

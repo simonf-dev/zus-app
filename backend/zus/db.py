@@ -96,6 +96,7 @@ ADDED = {
         ("teacher_seen", "INTEGER NOT NULL DEFAULT 0"),
         ("starred", "INTEGER NOT NULL DEFAULT 0"),  # žák ji vybral jako nejlepší, nejvýš jedna na úkol
     ],
+    "assignment_student": [("skip", "TEXT")],  # co si žák ve svém pohledu vypnul (JSON); NULL = podle učitele
     "assignment": [("goal", "INTEGER"), ("ended_at", "TEXT"), ("note", "TEXT"), ("piece_id", "TEXT REFERENCES piece(id) ON DELETE SET NULL")],
 }
 
@@ -270,13 +271,13 @@ class DB:
 
     def assign(self, assignment_id: str, student_id: str, token: str) -> None:
         with self.conn() as c:
-            c.execute("INSERT OR IGNORE INTO assignment_student VALUES (?,?,?)", (assignment_id, student_id, token))
+            c.execute("INSERT OR IGNORE INTO assignment_student (assignment_id, student_id, token) VALUES (?,?,?)", (assignment_id, student_id, token))
 
     def assigned(self, field: str, value: str) -> list[dict]:
         """Dvojice žák–úkol podle student_id, assignment_id nebo tokenu odkazu."""
         assert field in ("student_id", "assignment_id", "token")
         rows = self.conn().execute(
-            f"""SELECT p.*, st.name AS student_name, st.token AS home_token, a.title, a.musicxml_path, a.tempo_bpm, a.teacher_token, a.preset, a.goal, a.note, a.ended_at,
+            f"""SELECT p.*, st.name AS student_name, st.token AS home_token, a.title, a.musicxml_path, a.tempo_bpm, a.teacher_token, a.preset, a.thresholds, a.goal, a.note, a.ended_at,
                        (SELECT COUNT(*) FROM submission s WHERE s.assignment_id = p.assignment_id AND s.student_id = p.student_id AND s.comment_seen = 0) AS new_comments,
                        (SELECT COUNT(*) FROM submission s WHERE s.assignment_id = p.assignment_id AND s.student_id = p.student_id) AS n_submissions,
                        (SELECT MAX(created_at) FROM submission s WHERE s.assignment_id = p.assignment_id AND s.student_id = p.student_id) AS last_submission_at
@@ -302,6 +303,10 @@ class DB:
             args = (id, assignment_id)
         r = self.conn().execute(q, args).fetchone()
         return _sub(r)
+
+    def set_student_skip(self, assignment_id: str, student_id: str, skip: list[str] | None) -> None:
+        with self.conn() as c:
+            c.execute("UPDATE assignment_student SET skip = ? WHERE assignment_id = ? AND student_id = ?", (None if skip is None else json.dumps(skip), assignment_id, student_id))
 
     def submissions(self, assignment_id: str) -> list[dict]:
         rows = self.conn().execute(

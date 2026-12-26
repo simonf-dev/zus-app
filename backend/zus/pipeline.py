@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import time
+import zipfile
 
 import numpy as np
 
@@ -10,11 +12,12 @@ from . import audio as audio_mod
 from .align import align
 from .evaluate import evaluate
 from .onsets import onset_envelope
-from .pitch import HOP_S, track
+from .pitch import HOP_S, PitchTrack, track
 from .score import load_score
 
 
-def analyze(musicxml_path: str, audio_path: str, tempo_bpm: float | None = None, thresholds: dict | None = None, backend: str = "auto", model: str = "tiny") -> dict:
+def analyze(musicxml_path: str, audio_path: str, tempo_bpm: float | None = None, thresholds: dict | None = None, backend: str = "auto", model: str = "tiny", track_cache: str | None = None) -> dict:
+    """`track_cache`: soubor se změřeným průběhem tónu; nové hodnocení téže nahrávky ho nemusí měřit znovu."""
     t0 = time.perf_counter()
     timings = {}
     score = load_score(musicxml_path, tempo_bpm)
@@ -29,7 +32,7 @@ def analyze(musicxml_path: str, audio_path: str, tempo_bpm: float | None = None,
         raise ValueError("Nahrávka je prázdná nebo příliš krátká.")
 
     t = time.perf_counter()
-    tr = track(au.y, au.sr, backend=backend, model=model)
+    tr = _cached_track(au, backend, model, track_cache)
     timings["pitch"] = time.perf_counter() - t
 
     voiced_s = float(np.sum(tr.conf >= 0.5)) * HOP_S
@@ -66,6 +69,25 @@ def analyze(musicxml_path: str, audio_path: str, tempo_bpm: float | None = None,
     result["timings_s"] = {k: round(v, 3) for k, v in timings.items()}
     result["score_title"] = score.title
     return result
+
+
+TRACK_VERSION = 1  # zvýšit, když se změní měření výšky nebo ořez zvuku
+
+
+def _cached_track(au, backend: str, model: str, path: str | None) -> PitchTrack:
+    key = f"{TRACK_VERSION}/{backend}/{model}/{len(au.y)}"
+    if path and os.path.exists(path):
+        try:
+            with np.load(path) as z:
+                if str(z["key"]) == key:
+                    return PitchTrack(times=z["times"], midi=z["midi"], conf=z["conf"], rms_db=z["rms_db"], backend=str(z["backend"]))
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+            pass  # poškozený soubor: změřit znovu
+    tr = track(au.y, au.sr, backend=backend, model=model)
+    if path:
+        with open(path, "wb") as f:
+            np.savez_compressed(f, key=key, times=tr.times, midi=tr.midi, conf=tr.conf, rms_db=tr.rms_db, backend=tr.backend)
+    return tr
 
 
 def _pitch_bias(tr, al, targets) -> np.ndarray:

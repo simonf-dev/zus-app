@@ -271,3 +271,19 @@ button[hidden] { display: none; }
 .keys { display: none; margin-bottom: 4px; }
 @media (hover: hover) and (pointer: fine) { .keys { display: block; } }
 body.recording .guide .score-frame:not(.full) .pick { display: none; }
+
+/* co kontrolovat */
+.chip.check { gap: 6px; }
+.chip.check[aria-pressed="false"] { color: var(--muted); border-style: dashed; }
+.checks-view details { margin: 8px 0 0; }
+.checks-view ul { margin: 0; padding-left: 18px; }
+.checks-label { margin: 12px 0 6px; }
+.score-frame .checks-view { display: none; }
+.score-frame.full .checks-view:not([hidden]) { display: block; padding: 10px 12px 2px; border-bottom: 1px solid var(--line); }
+@media (max-width: 640px) { .score-frame.full .score-title { display: none; } .score-frame.full .score-bar { justify-content: space-between; } }
+.check-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px; margin: 0; padding: 12px 0; border-top: 1px solid var(--line-2); }
+.check-row > span { flex: 1 1 220px; }
+.check-row > span .small { display: block; font-weight: 400; }
+.check-row select { flex: 0 1 260px; width: auto; margin: 0; }
+.all-levels { gap: 8px; margin: 4px 0 12px; }
+@media (max-width: 640px) { .check-row select { flex: 1 1 100%; } }

@@ -1,4 +1,5 @@
 import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
+import { ALL } from "./checks";
 import type { Sheet } from "./api";
 import { h } from "./dom";
 import { MARKS, markSvg, renderScore, segmentPlayer, STATUS_COLORS, type ScoreHandle } from "./score-view.js";
@@ -15,6 +16,8 @@ export interface FrameOptions {
   full?: boolean;
   /** uživatel otevřel nebo zavřel celou obrazovku */
   onFull?: (on: boolean) => void;
+  /** přepínače, co kontrolovat; přes celou obrazovku se schovají pod tlačítko */
+  checks?: HTMLElement;
 }
 
 export interface ScoreFrame {
@@ -71,13 +74,14 @@ export function scoreFrame(o: FrameOptions = {}): ScoreFrame {
     "div",
     { class: "score-bar" },
     h("span", { class: "score-title" }, o.title),
+    o.checks ? button("Co kontrolovat", "Kontrola", () => (o.checks!.hidden = !o.checks!.hidden)) : null,
     button("Noty přes celou obrazovku", "Celá obrazovka", () => byUser(true), "open"),
     button("Menší noty", "−", () => handle && zoomTo(handle.zoom() / 1.2)),
     button("Větší noty", "+", () => handle && zoomTo(handle.zoom() * 1.2)),
     button("Ukázat všechny noty najednou", "Vše", () => zoomTo(null)),
     button("Zavřít celou obrazovku", "Zavřít", () => byUser(false)),
   );
-  const el = h("div", { class: "score-frame" }, bar, scroller, o.extra);
+  const el = h("div", { class: "score-frame" }, bar, o.checks, scroller, o.extra);
 
   // --- přibližování dvěma prsty a touchpadem: hned se jen roztáhne obrázek, po dokončení se noty překreslí
   let live = 1;
@@ -294,7 +298,7 @@ export async function resultView(root: HTMLElement, xml: string, result: Analysi
   const measureOf = new Map(result.measures.map((m) => [m.measure_idx, m]));
   const order = result.notes.filter((n) => n.kind === "note");
 
-  const lines = (n: NoteResult, m: MeasureResult) => [...noteLines(n, m, clean), ...(diff?.fixed.includes(keyOf(n)) ? ["Oproti minule opraveno."] : [])];
+  const lines = (n: NoteResult, m: MeasureResult) => [...noteLines(n, m, clean, result.checks), ...(diff?.fixed.includes(keyOf(n)) ? ["Oproti minule opraveno."] : [])];
   let current: NoteResult | null = null;
   const marked = new Set([...details, ...clean].filter((d) => d.note_index !== null).map(keyOf));
   const nextBad = (d: number) => {
@@ -362,13 +366,14 @@ export function audioView(root: HTMLElement, audioUrl: string) {
 }
 
 /** Co říct o jedné notě, i když je v pořádku nebo ji nešlo změřit. */
-function noteLines(n: NoteResult, m: MeasureResult, clean: Detail[]): string[] {
+function noteLines(n: NoteResult, m: MeasureResult, clean: Detail[], checks?: string[]): string[] {
   const mine = [...(m.details || []), ...clean].filter((d) => d.measure_idx === n.measure_idx && d.note_index === n.note_index).map((d) => d.text);
   if (mine.length) return mine;
   if (n.status === "unplayed") return ["Nezahráno."];
+  if (n.status === "uncertain" && !(checks ?? ALL).includes("notes")) return ["Tady zazněl jiný tón nebo ticho. Správné noty se teď nekontrolují."];
   if (n.status === "uncertain") return ["Nešlo spolehlivě změřit: šum, dvojzvuk nebo moc krátký tón. Nehodnotí se."];
   if (n.status !== "ok") return m.issues.length ? [m.issues.join(", ")] : ["Drobnost."];
-  const c = n.cents == null ? 0 : Math.round(n.cents);
+  const c = n.cents == null || !(checks ?? ALL).includes("pitch") ? 0 : Math.round(n.cents);
   return [`V pořádku${Math.abs(c) >= 5 ? `, o ${Math.abs(c)} centů ${c > 0 ? "výš" : "níž"}` : ""}.`];
 }
 

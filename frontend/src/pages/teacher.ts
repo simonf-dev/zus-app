@@ -47,6 +47,7 @@ export async function recordingPage(root: HTMLElement, token: string, id: string
     "div",
     { class: "muted small" },
     `${a.student?.name ?? "Bez jména"} · nahráno ${formatDate(s.created_at)} · délka ${formatDuration(s.duration_s)}`,
+    a.pages ? null : h("div", {}, ratingText(a)),
     s.starred ? h("div", { class: "picked" }, h("span", { class: "badge star" }, "★ žák ji vybral")) : null,
   );
   const remove = async () => {

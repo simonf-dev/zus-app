@@ -1,12 +1,14 @@
 import { api, waitForResult } from "../api";
+import { CHECKS, checksState } from "../checks";
 import { formatDate, formatDuration, goalBar, h, tempoText } from "../dom";
 import { countIn, extFor, Metronome, Recorder, TuningFork } from "../recorder";
 import { audioView, plainScore, practiceLegend, practiceScore, resultView, scoreFrame, type Compare, type FrameOptions } from "../result-view";
 import { newBadges, progressCard } from "./progress";
-import { levelName } from "./rating";
 import type { Assignment, SubmissionSummary } from "../types";
 
 const comment = (text: string) => h("blockquote", { class: "comment" }, h("b", {}, "Učitel: "), text);
+
+type Guide = Compare & { id: string };
 
 // Hraje se přes celou obrazovku; kdo ji při hraní zavře, tomu už se sama neotevře.
 let autoFull = true;
@@ -21,7 +23,8 @@ export async function studentPage(root: HTMLElement, token: string) {
   const scoreBox = h("div"); // čisté noty, nebo noty se značkami z vybrané nahrávky
   let score: ReturnType<typeof scoreFrame> | null = null;
   let shown = ""; // otevřený výsledek
-  let guide: (Compare & { id: string }) | null = null; // podle které nahrávky se hraje
+  let compared: { id: string; with: Guide | null } | null = null; // s čím je srovnaný
+  let guide: Guide | null = null; // podle které nahrávky se hraje
   const news = h("div");
   const progress = h("div");
   const status = h("div", { class: "rec-status", "aria-live": "polite" });
@@ -34,7 +37,26 @@ export async function studentPage(root: HTMLElement, token: string) {
   const history = h("div", { class: "history" });
 
   let full = false; // jsou noty přes celou obrazovku?
+  // co ukazovat: žákův filtr, výsledek u učitele zůstává podle jeho nastavení
+  const wanted = CHECKS.map(([k]) => k).filter((k) => !(a.thresholds.skip || []).includes(k));
+  let refresh = Promise.resolve();
+  const checks = checksState(a.checks, wanted, (on) => {
+    refresh = refresh.then(async () => {
+      try {
+        await api.rememberChecks(token, String(on) === String(wanted) ? [] : on);
+        if (state !== "idle") return;
+        if (shown) await showResult(shown, false, true);
+        else if (guide) await playAgain(guide.id, true);
+      } catch (e) {
+        status.textContent = (e as Error).message;
+      }
+    });
+  });
+  const checksPanel = checks.view(); // jeden pro všechny rámečky, ať po přepočítání zůstane otevřený
+  checksPanel.hidden = true;
+
   const frameOptions = (): FrameOptions => ({
+    checks: a.pages ? undefined : checksPanel,
     title: a.title,
     dock: true,
     full,
@@ -112,10 +134,11 @@ export async function studentPage(root: HTMLElement, token: string) {
   root.replaceChildren(
     h("a", { href: "/", "data-link": true, class: "back" }, "← Moje úkoly"),
     h("h1", {}, a.title),
-    h("div", { class: "muted facts" }, [tempoText(a.tempo_bpm), a.pages ? "bez hodnocení, poslechne si to učitel" : `přísnost: ${levelName(a.preset)}`].filter(Boolean).join(" · ")),
+    h("div", { class: "muted facts" }, [tempoText(a.tempo_bpm), a.pages ? "bez hodnocení, poslechne si to učitel" : ""].filter(Boolean).join(" · ")),
     goalBox,
     fromTeacher(a, token),
     controls,
+    a.pages ? "" : h("div", { class: "card" }, h("h2", {}, "Co kontrolovat"), h("p", { class: "small muted" }, "Přednastavil to učitel. Můžeš si to pro sebe přepnout, on uvidí výsledek podle svého nastavení."), checks.view(true)),
     news,
     resultBox,
     scoreBox,
@@ -149,11 +172,11 @@ export async function studentPage(root: HTMLElement, token: string) {
     if (!full) scoreBox.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
-  async function playAgain(id: string) {
+  async function playAgain(id: string, stay = false) {
     if (state !== "idle") return;
-    if (autoFull) full = true;
+    if (autoFull && !stay) full = true;
     try {
-      const s = await api.submission("student", token, id);
+      const s = await api.view(token, id, checks.value);
       if (s.result) await prepare({ id, label: formatDate(s.created_at), result: s.result });
     } catch (e) {
       status.textContent = (e as Error).message;
@@ -161,24 +184,31 @@ export async function studentPage(root: HTMLElement, token: string) {
   }
 
   /** S čím výsledek srovnat: s nahrávkou, podle které se hrálo, jinak s předchozí. */
-  async function before(id: string, justPlayed: boolean): Promise<Compare | null> {
+  async function before(id: string, justPlayed: boolean): Promise<Guide | null> {
     if (justPlayed && guide) return guide;
+    if (compared?.id === id && compared.with) {
+      // jen se přepnuly kontroly: srovnávat pořád s tou samou, ale stejně zkontrolovanou
+      const s = await api.view(token, compared.with.id, checks.value);
+      return s.result ? { ...compared.with, result: s.result } : null;
+    }
     const i = subs.findIndex((x) => x.id === id);
     const prev = subs.slice(i + 1).find((x) => x.status === "done" && !x.mismatch);
     if (i < 0 || !prev) return null;
-    const s = await api.submission("student", token, prev.id).catch(() => null);
-    return s?.result ? { label: formatDate(s.created_at), result: s.result } : null;
+    const s = await api.view(token, prev.id, checks.value).catch(() => null);
+    return s?.result ? { id: prev.id, label: formatDate(s.created_at), result: s.result } : null;
   }
 
-  async function showResult(id: string, justPlayed = false) {
-    resultBox.replaceChildren(h("div", { class: "card" }, h("div", { class: "spinner" }), a.pages ? " Ukládám nahrávku…" : " Vyhodnocuji nahrávku…"));
-    const s = await waitForResult("student", token, id, (s) => {
-      if (s.status === "queued" && s.queue_position) resultBox.querySelector(".card")!.lastChild!.textContent = ` Čekám ve frontě (${s.queue_position})…`;
+  async function showResult(id: string, justPlayed = false, recount = false) {
+    if (!recount) resultBox.replaceChildren(h("div", { class: "card" }, h("div", { class: "spinner" }), a.pages ? " Ukládám nahrávku…" : " Vyhodnocuji nahrávku…"));
+    let s = await waitForResult("student", token, id, (s) => {
+      if (!recount && s.status === "queued" && s.queue_position) resultBox.querySelector(".card")!.lastChild!.textContent = ` Čekám ve frontě (${s.queue_position})…`;
     });
     if (s.status === "failed" || !s.result) {
       resultBox.replaceChildren(h("div", { class: "card error" }, s.error || "Analýza se nepovedla."));
       return;
     }
+    if (typeof sheet === "string") s = await api.view(token, id, checks.value);
+    if (!s.result) return;
     if (typeof sheet !== "string") {
       const card = h("div", { class: "card" });
       audioView(card, api.audioUrl("student", token, id));
@@ -186,6 +216,7 @@ export async function studentPage(root: HTMLElement, token: string) {
       return;
     }
     const compareTo = s.result.mismatch ? null : await before(id, justPlayed);
+    compared = { id, with: compareTo };
     cleanup?.();
     score?.destroy();
     score = null;
@@ -197,9 +228,10 @@ export async function studentPage(root: HTMLElement, token: string) {
     const again = s.result.mismatch ? null : h("button", { type: "button", class: "primary", onclick: () => void playAgain(id) }, "Hrát znovu podle téhle nahrávky");
     resultBox.replaceChildren(h("div", { class: "row center start" }, again, h("button", { type: "button", onclick: () => void prepare(null) }, "Čisté noty")), card);
     cleanup = await resultView(card, sheet, s.result, api.audioUrl("student", token, id), compareTo, frameOptions());
-    subs = subs.map((x) => (x.id === id ? { ...x, status: s.status, summary: s.summary, duration_s: s.duration_s } : x));
+    const { status: state_, summary, duration_s } = s;
+    subs = subs.map((x) => (x.id === id ? { ...x, status: state_, summary, duration_s } : x));
     renderHistory();
-    if (!full) card.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (!full && !recount) card.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
   /** Vybere nahrávku jako nejlepší (na úkol je jen jedna), nebo výběr zruší. */

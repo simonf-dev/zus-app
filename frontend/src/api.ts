@@ -80,6 +80,10 @@ export const api = {
   sampleUrl: (role: Role, token: string) => "/api" + task(role, token, "/sample"),
   comment: (token: string, id: string, text: string) => call(task("teacher", token, `/submissions/${id}/comment`), "POST", { text }),
   viewed: (token: string, id: string, on: boolean) => call(task("teacher", token, `/submissions/${id}/viewed`), "POST", { on: String(on) }),
+  /** Hotová nahrávka jen s vybranými kontrolami; pohled žáka, u učitele se nic nemění. */
+  view: (token: string, id: string, on: string[]) => call<Submission>(task("student", token, `/submissions/${id}/view?${new URLSearchParams(on.map((c) => ["checks", c]))}`)),
+  /** Zapamatuje žákovu volbu, prázdná = podle učitele. */
+  rememberChecks: (token: string, on: string[]) => req<{ ok: boolean }>("/api" + task("student", token, "/checks"), { method: "POST", body: new URLSearchParams(on.map((c) => ["checks", c])) }),
   star: (token: string, id: string, on: boolean) => call(task("student", token, `/submissions/${id}/star`), "POST", { on: String(on) }),
   commentSeen: (token: string, id: string) => call(task("student", token, `/submissions/${id}/seen`), "POST"),
   teacherTask: (token: string) => call<TeacherTask>(task("teacher", token)),
